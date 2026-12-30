@@ -1,0 +1,907 @@
+class_name Simulation
+extends RefCounted
+
+## Deterministic 7-phase prehistoric community simulation engine.
+## Pure RefCounted logic decoupled from Godot Node/Control presentation.
+
+var config: SimConfig = null
+var rng: SimRng = null
+var grid: HexGrid = null
+var communities: Array[CommunityData] = []
+var current_turn: int = 0
+var peaceful_turns: int = 0
+
+# Epoch & Iteration tracking (reset on manual world regeneration)
+var _epoch_base_config: SimConfig = null
+var current_iteration: int = 1
+var iteration_history: Array = [] # Array of SimEvents.IterationSummary
+var epoch_total_winners: int = 0
+var epoch_winner_trait_sums: Dictionary = {} # trait_key -> float
+var epoch_custom_entries: Array = [] # Ordered [{ "uid": int, "name": String, "color": Color }] active in this epoch
+var epoch_custom_win_counts: Dictionary = {} # custom_uid: int -> int wins
+
+var passable_tile_count: int = 0
+var spawned_community_count: int = 0
+var discarded_community_count: int = 0
+
+var last_turn_report: SimEvents.TurnReport = null
+var recent_logs: Array[String] = []
+var _current_iter_log_count: int = 0
+const MAX_STORED_LOGS: int = 250
+
+
+static func derive_iteration_seed(base_seed: int, iteration_num: int) -> int:
+	if iteration_num <= 1:
+		return base_seed
+	# Deterministic SplitMix64 mixing so each iteration in an epoch samples a fresh world from the same settings.
+	var z: int = base_seed + (iteration_num - 1) * -7046029254386353131
+	z = (z ^ SimRng._ushr(z, 30)) * -4658895280553007687
+	z = (z ^ SimRng._ushr(z, 27)) * -7723592293110705685
+	z = z ^ SimRng._ushr(z, 31)
+	return z & 9223372036854775807
+
+
+func initialize_world(sim_config: SimConfig) -> void:
+	start_new_epoch(sim_config)
+
+
+func start_new_epoch(sim_config: SimConfig) -> void:
+	## Resets iteration counter and clears epoch history/averages, starting Iteration 1 of a new epoch.
+	_epoch_base_config = sim_config.duplicate_config()
+	_epoch_base_config.sanitize()
+	current_iteration = 1
+	iteration_history.clear()
+	epoch_total_winners = 0
+	epoch_winner_trait_sums.clear()
+	for t_key in SimConfig.TRAIT_KEYS:
+		epoch_winner_trait_sums[t_key] = 0.0
+	epoch_custom_entries.clear()
+	epoch_custom_win_counts.clear()
+	recent_logs.clear()
+	_start_iteration(1, true)
+	var active_custom_n: int = mini(_epoch_base_config.custom_communities.size(), spawned_community_count)
+	for ci in range(active_custom_n):
+		var c_spec: CustomCommunitySpec = _epoch_base_config.custom_communities[ci]
+		epoch_custom_entries.append({
+			"uid": c_spec.uid,
+			"name": c_spec.community_name,
+			"color": c_spec.color,
+		})
+		epoch_custom_win_counts[c_spec.uid] = 0
+
+
+func _start_iteration(iter_num: int, is_fresh_epoch: bool = false) -> void:
+	current_iteration = iter_num
+	config = _epoch_base_config.duplicate_config()
+	config.world_seed = derive_iteration_seed(_epoch_base_config.world_seed, iter_num)
+	config.sanitize()
+
+	rng = SimRng.new(config.world_seed)
+	current_turn = 0
+	peaceful_turns = 0
+
+	var gen: WorldGenerator.GenerationResult = WorldGenerator.generate(config, rng)
+	grid = gen.grid
+	communities = gen.communities
+	passable_tile_count = gen.passable_tile_count
+	spawned_community_count = gen.spawned_community_count
+	discarded_community_count = gen.discarded_community_count
+
+	last_turn_report = SimEvents.TurnReport.new()
+	last_turn_report.turn_number = 0
+	_current_iter_log_count = 0
+	var custom_active: int = mini(config.custom_communities.size(), spawned_community_count)
+	var prefix: String = "[New Epoch • Iter 1]" if is_fresh_epoch else ("[Iter %d]" % current_iteration)
+	var init_msg: String = "%s World generated (seed %d): %d hexes (%d passable), %d communities spawned" % [
+		prefix,
+		config.world_seed,
+		grid.total_hexes,
+		passable_tile_count,
+		spawned_community_count,
+	]
+	if custom_active > 0:
+		init_msg += " (%d custom)" % custom_active
+	if discarded_community_count > 0:
+		init_msg += " (%d surplus communities discarded)." % discarded_community_count
+	else:
+		init_msg += "."
+	_push_log(init_msg)
+
+
+func set_peaceful_end_turns(turns: int) -> void:
+	var clamped: int = maxi(1, turns)
+	if config != null:
+		config.peaceful_end_turns = clamped
+	if _epoch_base_config != null:
+		_epoch_base_config.peaceful_end_turns = clamped
+
+
+func get_epoch_distribution_mean(trait_key: String) -> float:
+	if _epoch_base_config != null and _epoch_base_config.trait_distributions.has(trait_key):
+		return float(_epoch_base_config.trait_distributions[trait_key]["mean"])
+	if config != null and config.trait_distributions.has(trait_key):
+		return float(config.trait_distributions[trait_key]["mean"])
+	return 0.0
+
+
+func get_epoch_winner_trait_means() -> Dictionary:
+	var means: Dictionary = {}
+	for t_key in SimConfig.TRAIT_KEYS:
+		if epoch_total_winners > 0:
+			means[t_key] = float(epoch_winner_trait_sums.get(t_key, 0.0)) / float(epoch_total_winners)
+		else:
+			means[t_key] = 0.0
+	return means
+
+
+func get_epoch_custom_win_rates() -> Array:
+	var total_iters: int = iteration_history.size()
+	var out: Array = []
+	for entry in epoch_custom_entries:
+		var uid: int = int(entry["uid"])
+		var wins: int = int(epoch_custom_win_counts.get(uid, 0))
+		var pct: float = (float(wins) / float(total_iters)) * 100.0 if total_iters > 0 else 0.0
+		out.append({
+			"uid": uid,
+			"name": String(entry["name"]),
+			"color": entry["color"],
+			"wins": wins,
+			"total_iterations": total_iters,
+			"win_pct": pct,
+		})
+	return out
+
+
+func end_current_iteration_all_win() -> SimEvents.TurnReport:
+	## Ends the current iteration immediately, counting every currently alive community as a winner,
+	## and starts the next iteration in the epoch.
+	var report := SimEvents.TurnReport.new()
+	report.turn_number = current_turn
+	var survivors: Array[CommunityData] = []
+	for comm in communities:
+		if comm.alive:
+			survivors.append(comm)
+	var summary: SimEvents.IterationSummary = _record_iteration_completion(survivors, "Manual End (All Win)")
+	report.iteration_ended = true
+	report.iteration_summary = summary
+	_start_iteration(current_iteration + 1, false)
+	last_turn_report = report
+	return report
+
+
+func abandon_current_iteration() -> void:
+	## Discards the current iteration from both iteration_history and recent_logs,
+	## and starts the next iteration fresh under the current epoch settings.
+	var to_remove: int = mini(_current_iter_log_count, recent_logs.size())
+	if to_remove > 0:
+		recent_logs.resize(recent_logs.size() - to_remove)
+	_current_iter_log_count = 0
+	_start_iteration(current_iteration + 1, false)
+
+
+func alive_community_count() -> int:
+	var count: int = 0
+	for c in communities:
+		if c.alive:
+			count += 1
+	return count
+
+
+func step_turn() -> SimEvents.TurnReport:
+	current_turn += 1
+	var report := SimEvents.TurnReport.new()
+	report.turn_number = current_turn
+
+	for tile in grid.tiles:
+		tile.last_event_summary = ""
+
+	# -------------------------------------------------------------------------
+	# Phase 1: Economic Growth
+	# -------------------------------------------------------------------------
+	for comm in communities:
+		if not comm.alive:
+			continue
+		var total_res: int = comm.total_tile_resources(grid.tiles)
+		comm.wealth_growth = float(total_res) * maxf(0.0, comm.productivity)
+		comm.wealth += comm.wealth_growth
+
+	# -------------------------------------------------------------------------
+	# Phase 2: Pre-Resolution Strength & Wealth Snapshot
+	# -------------------------------------------------------------------------
+	for comm in communities:
+		if not comm.alive:
+			comm.snapshot_wealth = 0.0
+			comm.snapshot_strength = 0.0
+			comm.strength = 0.0
+			continue
+		comm.snapshot_wealth = comm.wealth
+		comm.snapshot_strength = comm.wealth * (maxf(0.0, comm.militarism) * 0.01)
+		comm.strength = comm.snapshot_strength
+
+	# -------------------------------------------------------------------------
+	# Phase 3: Evaluate Single Action per Community (ascending ID order)
+	# -------------------------------------------------------------------------
+	var intended_actions: Array = []
+	for comm in communities:
+		if not comm.alive:
+			continue
+		var act: SimEvents.IntendedAction = _evaluate_community_action(comm)
+		intended_actions.append(act)
+
+	# -------------------------------------------------------------------------
+	# Phase 4 & 5: Simultaneous Combat, Raid & Loot Demand Calculation
+	# -------------------------------------------------------------------------
+	var num_communities: int = communities.size()
+	var total_damage: Array[float] = []
+	total_damage.resize(num_communities)
+	total_damage.fill(0.0)
+
+	# Group territorial actions (CLAIM / CONQUER) by target_tile_id
+	var actions_by_tile: Dictionary = {}
+	var targeted_tile_ids: Array[int] = []
+	var raid_actions: Array = []
+
+	for act_item in intended_actions:
+		var act: SimEvents.IntendedAction = act_item
+		if act.kind == SimEvents.ActionKind.CLAIM or act.kind == SimEvents.ActionKind.CONQUER:
+			if not actions_by_tile.has(act.target_tile_id):
+				actions_by_tile[act.target_tile_id] = []
+				targeted_tile_ids.append(act.target_tile_id)
+			var arr: Array = actions_by_tile[act.target_tile_id]
+			arr.append(act.actor_id)
+		elif act.kind == SimEvents.ActionKind.RAID:
+			raid_actions.append(act)
+
+	targeted_tile_ids.sort()
+
+	# Pending loot records: each element is { "looter": int, "victim": int, "raw_loot": float, "is_raid": bool, "ref_idx": int }
+	var loot_demands: Array = []
+	var pending_tile_owners: Dictionary = {} # tile_id -> new_owner_id
+
+	# --- Phase 4: Resolve Territorial Claims & Conquest Battles ---
+	for tid in targeted_tile_ids:
+		var tile: HexTileData = grid.tiles[tid]
+		var orig_owner: int = tile.owner_id
+		var attackers: Array = actions_by_tile[tid]
+		attackers.sort()
+
+		var b_rep := SimEvents.BattleReport.new()
+		b_rep.tile_id = tid
+		b_rep.original_owner_id = orig_owner
+		for aid in attackers:
+			b_rep.attacker_ids.append(int(aid))
+
+		# Uncontested claim on unowned tile: 0 damage, 0 loot.
+		if orig_owner == -1 and attackers.size() == 1:
+			var claimant_id: int = int(attackers[0])
+			b_rep.is_uncontested_claim = true
+			b_rep.winner_id = claimant_id
+			b_rep.ownership_changed = true
+			pending_tile_owners[tid] = claimant_id
+			report.claims_count += 1
+			tile.last_event_summary = "Claimed by %s" % communities[claimant_id].community_name
+			report.battles.append(b_rep)
+			continue
+
+		# Contested unowned tile OR attack on owned tile.
+		var battle_dmg: Dictionary = {} # participant_id -> damage suffered in this tile battle
+		if orig_owner != -1:
+			battle_dmg[orig_owner] = 0.0
+		for aid in attackers:
+			battle_dmg[int(aid)] = 0.0
+
+		var def_strength: float = communities[orig_owner].snapshot_strength if orig_owner != -1 else 0.0
+
+		# Defender <-> Attacker damage (attacker deals strength * devastation on defender's soil; defender deals base strength).
+		if orig_owner != -1:
+			var def_taken: float = 0.0
+			for aid_var in attackers:
+				var aid: int = int(aid_var)
+				var att: CommunityData = communities[aid]
+				def_taken += att.snapshot_strength * maxf(0.0, att.devastation)
+				battle_dmg[aid] = float(battle_dmg[aid]) + def_strength
+			battle_dmg[orig_owner] = def_taken
+
+		# Competing attackers clashing in the field deal base strength (no devastation) to each other.
+		if attackers.size() > 1:
+			var sum_att_strength: float = 0.0
+			for aid_var in attackers:
+				sum_att_strength += communities[int(aid_var)].snapshot_strength
+			for aid_var in attackers:
+				var aid: int = int(aid_var)
+				var other_strength: float = sum_att_strength - communities[aid].snapshot_strength
+				battle_dmg[aid] = float(battle_dmg[aid]) + other_strength
+
+		b_rep.damage_by_community = battle_dmg
+		for pid in battle_dmg.keys():
+			total_damage[int(pid)] += float(battle_dmg[pid])
+
+		# Determine battle winner using pre-combat Strength and survival in this battle.
+		var def_survives: bool = false
+		if orig_owner != -1:
+			def_survives = (communities[orig_owner].snapshot_wealth - float(battle_dmg[orig_owner])) > 0.0
+
+		var best_attacker_id: int = -1
+		var best_attacker_str: float = -1.0
+		var best_attacker_tie: float = -1.0
+
+		for aid_var in attackers:
+			var aid: int = int(aid_var)
+			var att: CommunityData = communities[aid]
+			var att_survives: bool = (att.snapshot_wealth - float(battle_dmg[aid])) > 0.0
+			var tie_roll: float = rng.next_float()
+			if not att_survives:
+				continue
+			# If original defender survived, attacker must strictly exceed original defender's pre-combat strength.
+			if orig_owner != -1 and def_survives and att.snapshot_strength <= def_strength:
+				continue
+			if att.snapshot_strength > best_attacker_str or (
+				att.snapshot_strength == best_attacker_str and tie_roll > best_attacker_tie
+			):
+				best_attacker_str = att.snapshot_strength
+				best_attacker_tie = tie_roll
+				best_attacker_id = aid
+
+		if orig_owner != -1:
+			if def_survives and (best_attacker_id == -1 or def_strength >= best_attacker_str):
+				# Original defender holds the tile (ties favor original defender; 0 loot).
+				b_rep.winner_id = orig_owner
+				b_rep.ownership_changed = false
+			elif best_attacker_id != -1:
+				b_rep.winner_id = best_attacker_id
+				b_rep.ownership_changed = true
+				pending_tile_owners[tid] = best_attacker_id
+				var win_comm: CommunityData = communities[best_attacker_id]
+				var raw_conq_loot: float = win_comm.snapshot_strength * clampf(win_comm.pillage_effectiveness, 0.0, 1.0)
+				loot_demands.append({
+					"looter": best_attacker_id,
+					"victim": orig_owner,
+					"raw_loot": raw_conq_loot,
+					"is_raid": false,
+					"ref_idx": report.battles.size(),
+				})
+			else:
+				# Neither defender nor any attacker survived this battle -> tile becomes unowned.
+				b_rep.winner_id = -1
+				b_rep.ownership_changed = true
+				pending_tile_owners[tid] = -1
+		else:
+			# Contested unowned tile
+			if best_attacker_id != -1:
+				b_rep.winner_id = best_attacker_id
+				b_rep.ownership_changed = true
+				pending_tile_owners[tid] = best_attacker_id
+			else:
+				b_rep.winner_id = -1
+				b_rep.ownership_changed = false
+
+		report.battles.append(b_rep)
+
+	# --- Phase 5: Resolve Raids Simultaneously ---
+	for r_act_item in raid_actions:
+		var r_act: SimEvents.IntendedAction = r_act_item
+		var att: CommunityData = communities[r_act.actor_id]
+		var def_comm: CommunityData = communities[r_act.target_community_id]
+
+		var att_dmg: float = def_comm.snapshot_strength * (1.0 - clampf(att.raiding_mobility, 0.0, 1.0))
+		var def_dmg: float = att.snapshot_strength * maxf(0.0, att.devastation)
+		var raw_raid_loot: float = att.snapshot_strength * clampf(att.pillage_effectiveness, 0.0, 1.0)
+
+		total_damage[att.id] += att_dmg
+		total_damage[def_comm.id] += def_dmg
+
+		var r_rep := SimEvents.RaidReport.new()
+		r_rep.attacker_id = att.id
+		r_rep.defender_id = def_comm.id
+		r_rep.attacker_damage = att_dmg
+		r_rep.defender_damage = def_dmg
+
+		loot_demands.append({
+			"looter": att.id,
+			"victim": def_comm.id,
+			"raw_loot": raw_raid_loot,
+			"is_raid": true,
+			"ref_idx": report.raids.size(),
+		})
+		report.raids.append(r_rep)
+
+	# -------------------------------------------------------------------------
+	# Phase 6: Simultaneous Wealth Conservation (Loot Scaling) & Damage Apply
+	# -------------------------------------------------------------------------
+	var raw_loot_on_victim: Array[float] = []
+	raw_loot_on_victim.resize(num_communities)
+	raw_loot_on_victim.fill(0.0)
+
+	for item in loot_demands:
+		var vic_id: int = int(item["victim"])
+		raw_loot_on_victim[vic_id] += float(item["raw_loot"])
+
+	var loot_gained: Array[float] = []
+	loot_gained.resize(num_communities)
+	loot_gained.fill(0.0)
+
+	var loot_lost: Array[float] = []
+	loot_lost.resize(num_communities)
+	loot_lost.fill(0.0)
+
+	for item in loot_demands:
+		var looter_id: int = int(item["looter"])
+		var vic_id: int = int(item["victim"])
+		var raw_amt: float = float(item["raw_loot"])
+		var avail_wealth: float = maxf(0.0, communities[vic_id].snapshot_wealth)
+		var total_demand: float = raw_loot_on_victim[vic_id]
+		var scale_factor: float = 1.0
+		if total_demand > avail_wealth and total_demand > 0.0:
+			scale_factor = avail_wealth / total_demand
+		var actual_loot: float = raw_amt * scale_factor
+
+		loot_gained[looter_id] += actual_loot
+		loot_lost[vic_id] += actual_loot
+
+		if bool(item["is_raid"]):
+			var r_rep: SimEvents.RaidReport = report.raids[int(item["ref_idx"])]
+			r_rep.loot_transferred = actual_loot
+		else:
+			var b_rep: SimEvents.BattleReport = report.battles[int(item["ref_idx"])]
+			b_rep.loot_transferred = actual_loot
+
+	# Apply tile ownership updates from Phase 4
+	for tid_key in pending_tile_owners.keys():
+		grid.tiles[int(tid_key)].owner_id = int(pending_tile_owners[tid_key])
+
+	# Format battle & raid log lines now that final loot transfers are resolved
+	for b_rep_item in report.battles:
+		var b_rep: SimEvents.BattleReport = b_rep_item
+		if b_rep.is_uncontested_claim:
+			continue
+		var tile: HexTileData = grid.tiles[b_rep.tile_id]
+		var att_names: Array[String] = []
+		for aid in b_rep.attacker_ids:
+			att_names.append(communities[aid].community_name)
+		var joined_atts: String = ", ".join(att_names)
+		if b_rep.original_owner_id != -1:
+			var def_name: String = communities[b_rep.original_owner_id].community_name
+			if b_rep.winner_id == b_rep.original_owner_id:
+				b_rep.summary = "[Iter %d • T%d] Battle at (%d,%d): %s repelled %s." % [
+					current_iteration, current_turn, tile.col, tile.row, def_name, joined_atts
+				]
+			elif b_rep.winner_id != -1:
+				var win_name: String = communities[b_rep.winner_id].community_name
+				b_rep.summary = "[Iter %d • T%d] Conquest at (%d,%d): %s took hex from %s (loot %.1f)." % [
+					current_iteration, current_turn, tile.col, tile.row, win_name, def_name, b_rep.loot_transferred
+				]
+			else:
+				b_rep.summary = "[Iter %d • T%d] Mutual destruction at (%d,%d) between %s and %s." % [
+					current_iteration, current_turn, tile.col, tile.row, def_name, joined_atts
+				]
+		else:
+			if b_rep.winner_id != -1:
+				b_rep.summary = "[Iter %d • T%d] Skirmish at free hex (%d,%d): %s prevailed over %s." % [
+					current_iteration, current_turn, tile.col, tile.row, communities[b_rep.winner_id].community_name, joined_atts
+				]
+			else:
+				b_rep.summary = "[Iter %d • T%d] Skirmish at free hex (%d,%d): no survivors (%s)." % [
+					current_iteration, current_turn, tile.col, tile.row, joined_atts
+				]
+		tile.last_event_summary = b_rep.summary
+		report.log_lines.append(b_rep.summary)
+		_push_log(b_rep.summary)
+
+	for r_rep_item in report.raids:
+		var r_rep: SimEvents.RaidReport = r_rep_item
+		var att_name: String = communities[r_rep.attacker_id].community_name
+		var def_name: String = communities[r_rep.defender_id].community_name
+		r_rep.summary = "[Iter %d • T%d] Raid: %s raided %s (loot %.1f, raider dmg %.1f, target dmg %.1f)." % [
+			current_iteration, current_turn, att_name, def_name, r_rep.loot_transferred, r_rep.attacker_damage, r_rep.defender_damage
+		]
+		report.log_lines.append(r_rep.summary)
+		_push_log(r_rep.summary)
+
+	# Apply all accumulated damage and loot transfers simultaneously
+	for comm in communities:
+		if not comm.alive:
+			continue
+		comm.wealth = comm.wealth - total_damage[comm.id] - loot_lost[comm.id] + loot_gained[comm.id]
+
+	# -------------------------------------------------------------------------
+	# Phase 7: Elimination (Wealth <= 0 OR 0 Owned Tiles) & Finalize Turn State
+	# -------------------------------------------------------------------------
+	for comm in communities:
+		if not comm.alive:
+			continue
+		if comm.wealth <= 0.0:
+			_eliminate_community(comm, report, "perished (wealth depleted)")
+
+	# Release territory of wealth-eliminated communities and rebuild owned_tile_ids
+	for comm in communities:
+		comm.owned_tile_ids.clear()
+
+	for tile in grid.tiles:
+		if tile.owner_id != -1:
+			if not communities[tile.owner_id].alive:
+				tile.owner_id = -1
+			else:
+				communities[tile.owner_id].owned_tile_ids.append(tile.id)
+
+	# Eliminate any surviving community that now owns zero tiles
+	for comm in communities:
+		if not comm.alive:
+			continue
+		if comm.owned_tile_ids.is_empty():
+			_eliminate_community(comm, report, "lost all territory (0 hexes)")
+
+	# Refresh post-turn preview stats for HUD inspection
+	for comm in communities:
+		if not comm.alive:
+			continue
+		var next_res: int = comm.total_tile_resources(grid.tiles)
+		comm.wealth_growth = float(next_res) * maxf(0.0, comm.productivity)
+		comm.strength = comm.wealth * (maxf(0.0, comm.militarism) * 0.01)
+
+	if report.claims_count > 0 and report.battles.size() == report.claims_count and report.raids.is_empty() and report.eliminated_ids.is_empty():
+		var claim_msg: String = "[Iter %d • T%d] %d peaceful hex claim(s)." % [current_iteration, current_turn, report.claims_count]
+		report.log_lines.append(claim_msg)
+		_push_log(claim_msg)
+
+	# Track peaceful turns (no expansion claims, conquest attacks, or raids)
+	var had_expansion_or_aggression: bool = (not report.battles.is_empty()) or (not report.raids.is_empty())
+	if had_expansion_or_aggression:
+		peaceful_turns = 0
+	else:
+		peaceful_turns += 1
+
+	# Sync live peaceful_end_turns in case player edited config mid-iteration
+	if _epoch_base_config != null and config != null:
+		_epoch_base_config.peaceful_end_turns = maxi(1, config.peaceful_end_turns)
+
+	# Check iteration termination conditions
+	var remaining_alive: Array[CommunityData] = []
+	for comm in communities:
+		if comm.alive:
+			remaining_alive.append(comm)
+
+	var end_limit: int = maxi(1, config.peaceful_end_turns)
+	var should_end_iter: bool = false
+	var end_reason: String = ""
+
+	if remaining_alive.size() == 1:
+		should_end_iter = true
+		end_reason = "Sole Survivor"
+	elif remaining_alive.is_empty():
+		should_end_iter = true
+		end_reason = "Mutual Elimination"
+	elif peaceful_turns >= end_limit:
+		should_end_iter = true
+		end_reason = "Peaceful End (%d quiet turns)" % peaceful_turns
+
+	if should_end_iter:
+		var summary: SimEvents.IterationSummary = _record_iteration_completion(remaining_alive, end_reason)
+		report.iteration_ended = true
+		report.iteration_summary = summary
+		_start_iteration(current_iteration + 1, false)
+
+	last_turn_report = report
+	return report
+
+
+func _eliminate_community(comm: CommunityData, report: SimEvents.TurnReport, reason: String) -> void:
+	comm.alive = false
+	comm.wealth = 0.0
+	comm.wealth_growth = 0.0
+	comm.strength = 0.0
+	comm.eliminated_on_turn = current_turn
+	comm.last_action_type = "ELIMINATED"
+	report.eliminated_ids.append(comm.id)
+	var elim_msg: String = "[Iter %d • T%d] Elimination: %s %s." % [
+		current_iteration, current_turn, comm.community_name, reason
+	]
+	report.log_lines.append(elim_msg)
+	_push_log(elim_msg)
+
+
+func _record_iteration_completion(winners: Array[CommunityData], reason: String) -> SimEvents.IterationSummary:
+	var summary := SimEvents.IterationSummary.new()
+	summary.iteration_number = current_iteration
+	summary.iteration_seed = config.world_seed
+	summary.end_turn = current_turn
+	summary.end_reason = reason
+	summary.winner_count = winners.size()
+
+	for t_key in SimConfig.TRAIT_KEYS:
+		summary.winner_trait_means[t_key] = 0.0
+
+	if not winners.is_empty():
+		for w in winners:
+			var disp_name: String = ("★ " + w.community_name) if w.is_custom else w.community_name
+			summary.winner_names.append(disp_name)
+			if w.is_custom and w.custom_uid != -1 and epoch_custom_win_counts.has(w.custom_uid):
+				epoch_custom_win_counts[w.custom_uid] = int(epoch_custom_win_counts[w.custom_uid]) + 1
+			for t_key in SimConfig.TRAIT_KEYS:
+				var val: float = float(w.get(t_key))
+				summary.winner_trait_means[t_key] = float(summary.winner_trait_means[t_key]) + val
+				epoch_winner_trait_sums[t_key] = float(epoch_winner_trait_sums.get(t_key, 0.0)) + val
+		var inv_count: float = 1.0 / float(winners.size())
+		for t_key in SimConfig.TRAIT_KEYS:
+			summary.winner_trait_means[t_key] = float(summary.winner_trait_means[t_key]) * inv_count
+		epoch_total_winners += winners.size()
+
+	iteration_history.append(summary)
+
+	var win_list_str: String = ", ".join(summary.winner_names) if not summary.winner_names.is_empty() else "None"
+	var done_msg: String = "[Iter %d Complete • T%d • %s] %d winner(s): %s." % [
+		summary.iteration_number,
+		summary.end_turn,
+		summary.end_reason,
+		summary.winner_count,
+		win_list_str,
+	]
+	_push_log(done_msg)
+	return summary
+
+
+func _evaluate_community_action(comm: CommunityData) -> SimEvents.IntendedAction:
+	var act := SimEvents.IntendedAction.new()
+	act.actor_id = comm.id
+	act.kind = SimEvents.ActionKind.NONE
+
+	if comm.owned_tile_ids.is_empty():
+		comm.last_action_type = "NONE"
+		comm.last_decision_trace = "Owns 0 hexes; cannot expand or raid."
+		act.trace = comm.last_decision_trace
+		return act
+
+	# Step 1: Grabbiness gate
+	var grab_roll: float = rng.next_float()
+	if grab_roll >= comm.grabbiness:
+		comm.last_action_type = "NONE"
+		comm.last_decision_trace = "Rested (grabbiness roll %.2f >= %.2f)." % [grab_roll, comm.grabbiness]
+		act.trace = comm.last_decision_trace
+		return act
+
+	# Gather unique adjacent non-owned passable GROUND hexes and adjacent rival communities
+	var seen_tiles := PackedByteArray()
+	seen_tiles.resize(grid.total_hexes)
+	seen_tiles.fill(0)
+
+	var free_tiles: Array[int] = []
+	var rival_tiles: Array[int] = []
+	var seen_rivals: Dictionary = {}
+	var rival_ids: Array[int] = []
+
+	for owned_tid in comm.owned_tile_ids:
+		for nid in grid.get_neighbors(owned_tid):
+			if seen_tiles[nid] != 0:
+				continue
+			seen_tiles[nid] = 1
+			var n_tile: HexTileData = grid.tiles[nid]
+			if not n_tile.is_passable() or n_tile.owner_id == comm.id:
+				continue
+			if n_tile.owner_id == -1:
+				free_tiles.append(nid)
+			elif communities[n_tile.owner_id].alive:
+				rival_tiles.append(nid)
+				if not seen_rivals.has(n_tile.owner_id):
+					seen_rivals[n_tile.owner_id] = true
+					rival_ids.append(n_tile.owner_id)
+
+	free_tiles.sort()
+	rival_tiles.sort()
+	rival_ids.sort()
+
+	if free_tiles.is_empty() and rival_ids.is_empty():
+		comm.last_action_type = "NONE"
+		comm.last_decision_trace = "Grabbiness passed, but no adjacent passable unowned or rival hexes exist."
+		act.trace = comm.last_decision_trace
+		return act
+
+	# Pick best free tile if any exist (highest resource, seeded PRNG tie-breaker)
+	var best_free_tid: int = _pick_best_free_tile(free_tiles)
+
+	# If only free tiles exist (no adjacent rivals), claim best free tile
+	if rival_ids.is_empty():
+		act.kind = SimEvents.ActionKind.CLAIM
+		act.target_tile_id = best_free_tid
+		var ft: HexTileData = grid.tiles[best_free_tid]
+		comm.last_action_type = "CLAIM"
+		comm.last_decision_trace = "Claimed free hex (%d,%d) [res %d]; no adjacent rivals." % [ft.col, ft.row, ft.resource]
+		act.trace = comm.last_decision_trace
+		return act
+
+	# Step 2: Pacifist check (aggressiveness == 0) & Aggressiveness multiplier roll
+	if comm.aggressiveness <= 0.0:
+		if best_free_tid != -1:
+			act.kind = SimEvents.ActionKind.CLAIM
+			act.target_tile_id = best_free_tid
+			var ft: HexTileData = grid.tiles[best_free_tid]
+			comm.last_action_type = "CLAIM"
+			comm.last_decision_trace = "Pacifist (aggr 0.0) -> claimed free hex (%d,%d) [res %d]." % [ft.col, ft.row, ft.resource]
+		else:
+			comm.last_action_type = "NONE"
+			comm.last_decision_trace = "Pacifist (aggr 0.0) with no free hexes -> stayed peaceful."
+		act.trace = comm.last_decision_trace
+		return act
+
+	var agg_roll: float = rng.next_float()
+	if agg_roll >= comm.aggressiveness:
+		if best_free_tid != -1:
+			act.kind = SimEvents.ActionKind.CLAIM
+			act.target_tile_id = best_free_tid
+			var ft: HexTileData = grid.tiles[best_free_tid]
+			comm.last_action_type = "CLAIM"
+			comm.last_decision_trace = "Peaceful turn (aggr roll %.2f >= %.2f) -> claimed free hex (%d,%d) [res %d]." % [
+				agg_roll, comm.aggressiveness, ft.col, ft.row, ft.resource
+			]
+		else:
+			comm.last_action_type = "NONE"
+			comm.last_decision_trace = "Wanted expansion, but aggr roll %.2f >= %.2f and no free hexes -> waited." % [
+				agg_roll, comm.aggressiveness
+			]
+		act.trace = comm.last_decision_trace
+		return act
+
+	# Step 3: Aggressive mode -> evaluate best winnable Conquest and best Raid
+	var best_conq_tid: int = -1
+	var best_conq_gain: float = -INF
+	var best_conq_tie: float = -1.0
+
+	for rtid in rival_tiles:
+		var rtile: HexTileData = grid.tiles[rtid]
+		var def_comm: CommunityData = communities[rtile.owner_id]
+		var tie_roll: float = rng.next_float()
+		var expected_self_dmg: float = def_comm.snapshot_strength
+		# Conquest is never initiated unless attacker strictly out-strengths defender and survives 1v1 combat
+		if comm.snapshot_strength <= def_comm.snapshot_strength:
+			continue
+		if (comm.snapshot_wealth - expected_self_dmg) <= 0.0:
+			continue
+		var expected_loot: float = minf(
+			def_comm.snapshot_wealth,
+			comm.snapshot_strength * clampf(comm.pillage_effectiveness, 0.0, 1.0)
+		)
+		var tile_yield_value: float = maxf(0.0, comm.payoff_horizon) * float(rtile.resource) * maxf(0.0, comm.productivity)
+		var net_conq_gain: float = tile_yield_value + expected_loot - expected_self_dmg
+		if net_conq_gain > best_conq_gain or (net_conq_gain == best_conq_gain and tie_roll > best_conq_tie):
+			best_conq_gain = net_conq_gain
+			best_conq_tie = tie_roll
+			best_conq_tid = rtid
+
+	var best_raid_target: int = -1
+	var best_raid_gain: float = -INF
+	var best_raid_tie: float = -1.0
+
+	for rid in rival_ids:
+		var def_comm: CommunityData = communities[rid]
+		var tie_roll: float = rng.next_float()
+		var exp_loot: float = minf(
+			def_comm.snapshot_wealth,
+			comm.snapshot_strength * clampf(comm.pillage_effectiveness, 0.0, 1.0)
+		)
+		var exp_self_dmg: float = def_comm.snapshot_strength * (1.0 - clampf(comm.raiding_mobility, 0.0, 1.0))
+		var net_raid_gain: float = exp_loot - exp_self_dmg
+		if net_raid_gain > best_raid_gain or (net_raid_gain == best_raid_gain and tie_roll > best_raid_tie):
+			best_raid_gain = net_raid_gain
+			best_raid_tie = tie_roll
+			best_raid_target = rid
+
+	var raid_viable: bool = false
+	var negative_raid_note: String = ""
+	if best_raid_target != -1:
+		if best_raid_gain >= 0.0:
+			raid_viable = true
+		elif comm.aggressiveness >= 1.0:
+			# Berserker: always raids even when net negative
+			raid_viable = true
+			negative_raid_note = " [berserker net-neg %.1f]" % best_raid_gain
+		elif comm.aggressiveness > config.spite_raid_threshold:
+			var denom_span: float = maxf(0.01, 1.0 - config.spite_raid_threshold)
+			var excess: float = (comm.aggressiveness - config.spite_raid_threshold) / denom_span
+			var loss_ratio: float = (-best_raid_gain) / maxf(comm.snapshot_wealth, 0.001)
+			var max_tol: float = maxf(0.001, excess * config.max_spite_loss_ratio)
+			var accept_prob: float = excess * clampf(1.0 - (loss_ratio / max_tol), 0.0, 1.0)
+			var neg_roll: float = rng.next_float()
+			if neg_roll < accept_prob:
+				raid_viable = true
+				negative_raid_note = " [high-aggr net-neg %.1f, p=%.2f]" % [best_raid_gain, accept_prob]
+
+	var conq_viable: bool = (best_conq_tid != -1)
+
+	# Step 4: Choose between Conquest and Raid (or fall back to free tile if neither is viable)
+	if conq_viable and raid_viable:
+		var gain_diff: float = (best_raid_gain - best_conq_gain) / maxf(comm.snapshot_wealth, 1.0)
+		var raid_prob: float = clampf(comm.raid_bias + config.k_econ * gain_diff, 0.0, 1.0)
+		var choice_roll: float = rng.next_float()
+		if choice_roll < raid_prob:
+			act.kind = SimEvents.ActionKind.RAID
+			act.target_community_id = best_raid_target
+			act.expected_gain = best_raid_gain
+			comm.last_action_type = "RAID"
+			comm.last_decision_trace = "Chose RAID on %s (exp %+.1f vs conq %+.1f, p_raid=%.2f)%s." % [
+				communities[best_raid_target].community_name, best_raid_gain, best_conq_gain, raid_prob, negative_raid_note
+			]
+		else:
+			act.kind = SimEvents.ActionKind.CONQUER
+			act.target_tile_id = best_conq_tid
+			act.expected_gain = best_conq_gain
+			var ct: HexTileData = grid.tiles[best_conq_tid]
+			comm.last_action_type = "CONQUER"
+			comm.last_decision_trace = "Chose CONQUER (%d,%d) of %s (exp %+.1f vs raid %+.1f, p_raid=%.2f)." % [
+				ct.col, ct.row, communities[ct.owner_id].community_name, best_conq_gain, best_raid_gain, raid_prob
+			]
+	elif conq_viable:
+		act.kind = SimEvents.ActionKind.CONQUER
+		act.target_tile_id = best_conq_tid
+		act.expected_gain = best_conq_gain
+		var ct: HexTileData = grid.tiles[best_conq_tid]
+		comm.last_action_type = "CONQUER"
+		comm.last_decision_trace = "Conquering (%d,%d) from %s (exp %+.1f; raid unattractive)." % [
+			ct.col, ct.row, communities[ct.owner_id].community_name, best_conq_gain
+		]
+	elif raid_viable:
+		act.kind = SimEvents.ActionKind.RAID
+		act.target_community_id = best_raid_target
+		act.expected_gain = best_raid_gain
+		comm.last_action_type = "RAID"
+		comm.last_decision_trace = "No winnable conquest -> RAID %s (exp %+.1f)%s." % [
+			communities[best_raid_target].community_name, best_raid_gain, negative_raid_note
+		]
+	else:
+		# Grabbiness passed earlier, but attack was rejected (no winnable conquest & raid too negative) -> fallback to free tile if available!
+		if best_free_tid != -1:
+			act.kind = SimEvents.ActionKind.CLAIM
+			act.target_tile_id = best_free_tid
+			var ft: HexTileData = grid.tiles[best_free_tid]
+			comm.last_action_type = "CLAIM"
+			comm.last_decision_trace = "No winnable conquest & raid too costly (%.1f) -> claimed free hex (%d,%d) [res %d]." % [
+				best_raid_gain, ft.col, ft.row, ft.resource
+			]
+		else:
+			comm.last_action_type = "NONE"
+			comm.last_decision_trace = "No winnable conquest & rejected costly raid (%.1f); no free hexes." % best_raid_gain
+
+	act.trace = comm.last_decision_trace
+	return act
+
+
+func _pick_best_free_tile(free_tile_ids: Array[int]) -> int:
+	if free_tile_ids.is_empty():
+		return -1
+	var best_id: int = -1
+	var best_res: int = -1
+	var best_tie: float = -1.0
+	for tid in free_tile_ids:
+		var res_val: int = grid.tiles[tid].resource
+		var tie_roll: float = rng.next_float()
+		if res_val > best_res or (res_val == best_res and tie_roll > best_tie):
+			best_res = res_val
+			best_tie = tie_roll
+			best_id = tid
+	return best_id
+
+
+func _push_log(line: String) -> void:
+	recent_logs.append(line)
+	_current_iter_log_count += 1
+	if recent_logs.size() > MAX_STORED_LOGS:
+		recent_logs.remove_at(0)
+		_current_iter_log_count = mini(_current_iter_log_count, recent_logs.size())
+
+
+func compute_state_hash() -> int:
+	## Deterministic 64-bit state digest over iteration, turn, PRNG state, tile ownership, and exact IEEE-754 wealth bits.
+	var h: int = 1469598103934665603 # FNV-1a offset basis (signed 64-bit safe)
+	h = (h ^ current_iteration) * 1099511628211
+	h = (h ^ current_turn) * 1099511628211
+	h = (h ^ peaceful_turns) * 1099511628211
+	h = (h ^ epoch_total_winners) * 1099511628211
+	h = (h ^ iteration_history.size()) * 1099511628211
+	h = (h ^ rng.get_state()) * 1099511628211
+	for tile in grid.tiles:
+		h = (h ^ (tile.owner_id + 2)) * 1099511628211
+		h = (h ^ tile.resource) * 1099511628211
+	for comm in communities:
+		var alive_bit: int = 1 if comm.alive else 0
+		h = (h ^ alive_bit) * 1099511628211
+		var bytes: PackedByteArray = var_to_bytes(comm.wealth)
+		for b in bytes:
+			h = (h ^ int(b)) * 1099511628211
+	return h
