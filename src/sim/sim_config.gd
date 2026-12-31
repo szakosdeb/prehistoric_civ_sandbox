@@ -166,7 +166,8 @@ func clamp_trait_value(trait_key: String, val: float) -> float:
 	var out: float = maxf(0.0, val)
 	if bool(cfg.get("capped_right", false)):
 		out = minf(1.0, out)
-	return out
+	# Traits are stored cent-precise so the value used always matches the two decimals shown.
+	return CommunityData.snap_value(out)
 
 
 func sanitize() -> void:
@@ -203,7 +204,7 @@ func sample_trait(trait_key: String, rng: SimRng) -> float:
 	if bool(cfg.get("uniform", false)):
 		return mean_val
 	var spread_val: float = maxf(0.0, float(cfg["spread"]))
-	return rng.sample_clamped_normal(mean_val, spread_val, 0.0, capped_right, 1.0)
+	return CommunityData.snap_value(rng.sample_clamped_normal(mean_val, spread_val, 0.0, capped_right, 1.0))
 
 
 func duplicate_config() -> SimConfig:

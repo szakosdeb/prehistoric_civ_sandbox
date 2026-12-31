@@ -17,6 +17,8 @@ func _init() -> void:
 	all_passed = _test_custom_communities_replacement() and all_passed
 	all_passed = _test_step_back_restores_and_replays() and all_passed
 	all_passed = _test_step_back_across_iterations_and_limits() and all_passed
+	all_passed = _test_display_formatting_and_collapsible_log() and all_passed
+	all_passed = _test_two_decimal_precision_and_turn_summary() and all_passed
 
 	if all_passed:
 		print("[DeterminismSuite] ALL TESTS PASSED.")
@@ -418,6 +420,14 @@ func _full_state_digest(sim: Simulation) -> String:
 	]
 	for tile in sim.grid.tiles:
 		parts.append(tile.last_event_summary)
+	var turn_log_summary: Array = []
+	for group in sim.recent_log_turns:
+		var g: Dictionary = group
+		var summaries: Array = []
+		for entry_item in g.get("entries", []):
+			summaries.append((entry_item as SimEvents.LogEntry).summary)
+		turn_log_summary.append([int(g["iteration"]), int(g["turn"]), String(g.get("summary", "")), summaries])
+	parts.append(turn_log_summary)
 	for comm in sim.communities:
 		for prop in comm.get_property_list():
 			if (int(prop["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0:
@@ -527,6 +537,206 @@ func _test_step_back_across_iterations_and_limits() -> bool:
 		return false
 
 	print("[PASS] step_back across natural/manual/abandoned iteration ends, history cap, and epoch reset verified.")
+	return true
+
+
+func _test_display_formatting_and_collapsible_log() -> bool:
+	# --- Value precision, thousand separators, and compact K readouts ---
+	var cases: Array = [
+		[1234.5678000000001, "1,234.5678"],
+		[1000.0, "1,000"],
+		[0.30000000000000004, "0.3"],
+		[0.0, "0"],
+		[-42.5, "-42.5"],
+		[1234567.891, "1,234,567.891"],
+	]
+	for case in cases:
+		var got: String = CommunityData.format_value_full(float(case[0]))
+		if got != String(case[1]):
+			printerr("format_value_full(%s) => '%s', expected '%s'" % [str(case[0]), got, str(case[1])])
+			return false
+
+	var readouts: Array = [
+		[999.4, "999"],
+		[999.6, "1.000K"],
+		[1234.5678, "1.235K"],
+		[2543000.0, "2543.000K"],
+	]
+	for case in readouts:
+		var got_r: String = CommunityData.format_wealth_readout(float(case[0]))
+		if got_r != String(case[1]):
+			printerr("format_wealth_readout(%s) => '%s', expected '%s'" % [str(case[0]), got_r, str(case[1])])
+			return false
+
+	# --- Collapsible log structure: one group per turn, full-precision calculation lines ---
+	var cfg := SimConfig.new()
+	cfg.world_seed = 9091
+	cfg.hex_count = 120
+	cfg.requested_community_count = 10
+	cfg.initial_wealth = 900.0
+
+	var sim := Simulation.new()
+	sim.start_new_epoch(cfg)
+	if sim.recent_log_turns.size() != 1:
+		printerr("Expected the world-generation group to open a single log group")
+		return false
+	if int(sim.recent_log_turns[0]["turn"]) != 0:
+		printerr("World generation must be logged under turn 0")
+		return false
+
+	var checked_calcs: int = 0
+	for step in range(60):
+		var rep: SimEvents.TurnReport = sim.step_turn()
+		if rep.log_entries.size() != int(sim.recent_log_turns[sim.recent_log_turns.size() - 1]["entries"].size()):
+			printerr("Report log_entries and the turn group disagree at step %d!" % step)
+			return false
+		if int(sim.recent_log_turns[sim.recent_log_turns.size() - 1]["turn"]) != sim.current_turn:
+			printerr("Last log group is not the current turn at step %d!" % step)
+			return false
+		for entry_item in rep.log_entries:
+			var entry: SimEvents.LogEntry = entry_item
+			if entry.summary.is_empty():
+				printerr("Empty log summary at step %d!" % step)
+				return false
+			if entry.summary.contains("\n"):
+				printerr("Collapsed log line must be single-line: %s" % entry.summary)
+				return false
+			if entry.detail.is_empty():
+				continue
+			var has_calculation: bool = false
+			for line in entry.detail.split("\n"):
+				if line.contains(" = "):
+					has_calculation = true
+			if not has_calculation:
+				printerr("Expanded detail has no calculation for: %s" % entry.summary)
+				return false
+			checked_calcs += 1
+
+	if checked_calcs == 0:
+		printerr("Expected at least one expanded calculation block over 60 turns!")
+		return false
+	if sim.recent_log_turns.size() > Simulation.MAX_STORED_LOG_TURNS:
+		printerr("Log groups exceeded the %d cap" % Simulation.MAX_STORED_LOG_TURNS)
+		return false
+
+	# Abandoning an iteration must not leave that iteration's turns in the log.
+	sim.abandon_current_iteration()
+	for group in sim.recent_log_turns:
+		var g: Dictionary = group
+		if int(g["iteration"]) == 1:
+			printerr("Abandoned iteration still present in recent_log_turns!")
+			return false
+
+	print("[PASS] Full-precision formatting, thousand separators, K readouts, and collapsible per-turn log verified.")
+	return true
+
+
+func _test_two_decimal_precision_and_turn_summary() -> bool:
+	var cfg := SimConfig.new()
+	cfg.world_seed = 777001
+	cfg.hex_count = 36
+	cfg.requested_community_count = 6
+	cfg.water_ratio = 0.0
+	cfg.mountain_ratio = 0.0
+	cfg.initial_wealth = 900.0
+	cfg.trait_distributions["grabbiness"]["mean"] = 1.0
+	cfg.trait_distributions["grabbiness"]["uniform"] = true
+	cfg.trait_distributions["aggressiveness"]["mean"] = 1.0
+	cfg.trait_distributions["aggressiveness"]["uniform"] = true
+	cfg.create_random_custom_community(SimRng.new(11))
+
+	var sim := Simulation.new()
+	sim.start_new_epoch(cfg)
+
+	var claim_entries_seen: int = 0
+	var summary_seen: int = 0
+	for step in range(60):
+		var iteration_before: int = sim.current_iteration
+		var rep: SimEvents.TurnReport = sim.step_turn()
+
+		# Every log entry stays single-line when collapsed.
+		for entry_item in rep.log_entries:
+			var entry: SimEvents.LogEntry = entry_item
+			if entry.summary.contains("\n"):
+				printerr("Collapsed log line must be single-line: %s" % entry.summary)
+				return false
+			if entry.kind == "claim":
+				claim_entries_seen += 1
+				if not entry.summary.contains(" claims free hex("):
+					printerr("Unexpected claim wording: %s" % entry.summary)
+					return false
+				if not entry.detail.is_empty():
+					printerr("Claim entries must stay single-line rows")
+					return false
+
+		# Turn header summary counts the acting communities. When a turn ends the iteration the
+		# newest group belongs to the next iteration, so the group is looked up by turn number.
+		var group: Dictionary = {}
+		for g_item in sim.recent_log_turns:
+			var g_lookup: Dictionary = g_item
+			if int(g_lookup["iteration"]) == iteration_before and int(g_lookup["turn"]) == rep.turn_number:
+				group = g_lookup
+				break
+		if group.is_empty():
+			printerr("No log group found for iteration %d turn %d" % [iteration_before, rep.turn_number])
+			return false
+		var summary: String = String(group.get("summary", ""))
+		var acted: int = rep.expansion_count + rep.rest_count + rep.conquest_count + rep.raid_count
+		if acted > 0 and summary.is_empty():
+			printerr("Turn %d has %d acting communities but no header summary" % [step, acted])
+			return false
+		var peaceful: int = rep.claims_count
+		var skirmish: int = maxi(0, rep.expansion_count - rep.claims_count)
+		if peaceful > 0 and not summary.contains("%dx peaceful expansion" % peaceful):
+			printerr("Header summary missing peaceful expansion count: %s" % summary)
+			return false
+		if skirmish > 0 and not summary.contains("%dx Skirmish" % skirmish):
+			printerr("Header summary missing skirmish count: %s" % summary)
+			return false
+		if rep.raid_count > 0 and not summary.contains("%dx Raid" % rep.raid_count):
+			printerr("Header summary missing raid count: %s" % summary)
+			return false
+		if rep.conquest_count > 0 and not summary.contains("%dx Conquest" % rep.conquest_count):
+			printerr("Header summary missing conquest count: %s" % summary)
+			return false
+		if not summary.is_empty():
+			summary_seen += 1
+
+		# Wealth, growth, strength and traits are all stored cent-precise.
+		for comm in sim.communities:
+			var checks: Array = [comm.wealth, comm.wealth_growth, comm.strength, comm.snapshot_wealth, comm.snapshot_strength]
+			for t_key in SimConfig.TRAIT_KEYS:
+				checks.append(float(comm.get(t_key)))
+			for v in checks:
+				var f: float = float(v)
+				if not is_equal_approx(f, snappedf(f, 0.01)):
+					printerr("Value %.6f is not cent-precise at step %d!" % [f, step])
+					return false
+
+	if claim_entries_seen == 0:
+		printerr("Expected per-claim log lines over 60 turns!")
+		return false
+	if summary_seen == 0:
+		printerr("Expected turn header summaries over 60 turns!")
+		return false
+
+	# Sampled and custom traits are cent-precise too.
+	var rng := SimRng.new(31337)
+	for t_key in SimConfig.TRAIT_KEYS:
+		for _i in range(50):
+			var sampled: float = cfg.sample_trait(t_key, rng)
+			if not is_equal_approx(sampled, snappedf(sampled, 0.01)):
+				printerr("Sampled trait %s is not cent-precise: %.6f" % [t_key, sampled])
+				return false
+	for spec_item in cfg.custom_communities:
+		var spec: CustomCommunitySpec = spec_item
+		for t_key in SimConfig.TRAIT_KEYS:
+			var sv: float = float(spec.get(t_key))
+			if not is_equal_approx(sv, snappedf(sv, 0.01)):
+				printerr("Custom trait %s is not cent-precise: %.6f" % [t_key, sv])
+				return false
+
+	print("[PASS] Cent-precise wealth/growth/strength/traits, per-claim log lines, and turn header summaries verified.")
 	return true
 
 

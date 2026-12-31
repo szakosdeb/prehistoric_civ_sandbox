@@ -249,7 +249,7 @@ static func _create_communities(
 		var c_color: Color = generate_community_color(i, hue_offset)
 		var comm := CommunityData.new(i, c_name, c_color)
 
-		comm.wealth = config.initial_wealth
+		comm.wealth = CommunityData.snap_value(config.initial_wealth)
 		for t_key in SimConfig.TRAIT_KEYS:
 			comm.set(t_key, config.sample_trait(t_key, rng))
 
@@ -257,8 +257,8 @@ static func _create_communities(
 		grid.tiles[start_tid].owner_id = i
 		comm.owned_tile_ids.append(start_tid)
 
-		comm.wealth_growth = float(grid.tiles[start_tid].resource) * comm.productivity
-		comm.strength = comm.wealth * (comm.militarism * 0.01)
+		comm.wealth_growth = CommunityData.snap_value(float(grid.tiles[start_tid].resource) * comm.productivity)
+		comm.strength = CommunityData.snap_value(comm.wealth * (comm.militarism * 0.01))
 		comm.snapshot_wealth = comm.wealth
 		comm.snapshot_strength = comm.strength
 		comm.last_action_type = "SPAWN"
@@ -295,8 +295,8 @@ static func _create_communities(
 			for t_key in SimConfig.TRAIT_KEYS:
 				target_comm.set(t_key, config.clamp_trait_value(t_key, float(spec.get(t_key))))
 
-			target_comm.wealth_growth = float(grid.tiles[start_tid].resource) * target_comm.productivity
-			target_comm.strength = target_comm.wealth * (target_comm.militarism * 0.01)
+			target_comm.wealth_growth = CommunityData.snap_value(float(grid.tiles[start_tid].resource) * target_comm.productivity)
+			target_comm.strength = CommunityData.snap_value(target_comm.wealth * (target_comm.militarism * 0.01))
 			target_comm.snapshot_wealth = target_comm.wealth
 			target_comm.snapshot_strength = target_comm.strength
 			target_comm.last_decision_trace = "Custom community settled hex (%d, %d) with resource %d." % [

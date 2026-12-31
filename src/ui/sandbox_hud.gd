@@ -38,6 +38,7 @@ var _community_list_vbox: VBoxContainer = null
 var _community_summary_lbl: Label = null
 var _trait_edit_status_lbl: Label = null
 var _trait_spins: Dictionary = {} # trait_key -> SpinBox
+var _growth_value_lbl: Label = null
 var _community_trace_lbl: RichTextLabel = null
 
 # Right panels
@@ -92,7 +93,7 @@ func refresh_all() -> void:
 	_rebuild_community_leaderboard()
 	_update_selected_community_detail(false)
 	config_drawer.update_epoch_stats(simulation, false)
-	config_drawer.update_logs(simulation.recent_logs)
+	config_drawer.update_logs(simulation.recent_log_turns)
 
 
 func refresh_after_fast_batch(delta_sec: float, iteration_rolled_over: bool) -> void:
@@ -352,11 +353,12 @@ func _build_left_inspector_panel(root: Control) -> void:
 		cap.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
 		cell.add_child(cap)
 
+		# step 0.01 so trait values always round to and display exactly two decimals (custom step 0.05 still applies)
 		var sb := SafeSpinBox.new()
 		sb.min_value = 0.0
 		sb.max_value = 1.0 if capped_right else 1000.0
 		sb.allow_greater = not capped_right
-		sb.step = SimConfig.TRAIT_STEP
+		sb.step = 0.01
 		sb.tooltip_text = tip_str
 		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		var le: LineEdit = sb.get_line_edit()
@@ -376,6 +378,40 @@ func _build_left_inspector_panel(root: Control) -> void:
 		)
 		cell.add_child(sb)
 		_trait_spins[t_key] = sb
+
+	# Read-only Growth card sits with the editable traits so it can be compared at a glance.
+	var growth_cell := VBoxContainer.new()
+	growth_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	growth_cell.add_theme_constant_override("separation", 0)
+	grid.add_child(growth_cell)
+
+	var growth_tip: String = (
+		"Growth (read-only)\nWealth gained next turn = owned tile resources x productivity.\n"
+		+ "It is shown here for comparison and cannot be edited."
+	)
+	var growth_cap := Label.new()
+	growth_cap.text = "Growth"
+	growth_cap.tooltip_text = growth_tip
+	growth_cap.mouse_filter = Control.MOUSE_FILTER_STOP
+	growth_cap.add_theme_font_size_override("font_size", 10)
+	growth_cap.add_theme_color_override("font_color", UiThemeHelper.ACCENT_OCHRE)
+	growth_cell.add_child(growth_cap)
+
+	var growth_frame := PanelContainer.new()
+	growth_frame.add_theme_stylebox_override(
+		"panel", UiThemeHelper.make_panel_style(UiThemeHelper.BG_CARD, UiThemeHelper.BORDER_STONE, 3, 3)
+	)
+	growth_frame.tooltip_text = growth_tip
+	growth_frame.custom_minimum_size = Vector2(0.0, 24.0)
+	growth_cell.add_child(growth_frame)
+
+	_growth_value_lbl = Label.new()
+	_growth_value_lbl.text = "0"
+	_growth_value_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_growth_value_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_growth_value_lbl.add_theme_font_size_override("font_size", 11)
+	_growth_value_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
+	growth_frame.add_child(_growth_value_lbl)
 
 	vb.add_child(UiThemeHelper.make_section_label("Last Decision Trace", 11))
 	_community_trace_lbl = RichTextLabel.new()
@@ -467,27 +503,43 @@ func _on_live_trait_edited(trait_key: String, new_val: float) -> void:
 	if not is_trait_editing_enabled():
 		return
 	var comm: CommunityData = simulation.communities[selected_community_id]
-	var clamped_val: float = config.clamp_trait_value(trait_key, new_val) if config != null else maxf(0.0, new_val)
+	var clamped_val: float = config.clamp_trait_value(trait_key, new_val) if config != null else CommunityData.snap_value(maxf(0.0, new_val))
 	comm.set(trait_key, clamped_val)
 
+	# Growth and strength are derived, so they are recomputed cent-precise alongside the trait edit.
 	if simulation.grid != null:
-		comm.wealth_growth = float(comm.total_tile_resources(simulation.grid.tiles)) * maxf(0.0, comm.productivity)
-	comm.strength = comm.wealth * (maxf(0.0, comm.militarism) * 0.01)
+		comm.wealth_growth = CommunityData.snap_value(float(comm.total_tile_resources(simulation.grid.tiles)) * maxf(0.0, comm.productivity))
+	comm.strength = CommunityData.snap_value(comm.wealth * (maxf(0.0, comm.militarism) * 0.01))
 
 	_update_selected_community_summary_and_trace()
+	_refresh_growth_readout()
 	_rebuild_community_leaderboard()
+
+
+func _refresh_growth_readout() -> void:
+	## Growth is derived (resources x productivity), so it is displayed but never editable.
+	if _growth_value_lbl == null:
+		return
+	if simulation == null or selected_community_id < 0 or selected_community_id >= simulation.communities.size():
+		_growth_value_lbl.text = "—"
+		return
+	var comm: CommunityData = simulation.communities[selected_community_id]
+	_growth_value_lbl.text = CommunityData.format_value_full(comm.wealth_growth)
 
 
 func _sync_trait_spins_from_selected_community() -> void:
 	_dirty_live_trait_keys.clear()
 	if simulation == null or selected_community_id < 0 or selected_community_id >= simulation.communities.size():
 		_refresh_trait_spins_editable_state()
+		_refresh_growth_readout()
 		return
 	var comm: CommunityData = simulation.communities[selected_community_id]
 	for t_key in _trait_spins.keys():
 		var sb: SpinBox = _trait_spins[t_key]
-		sb.set_value_no_signal(float(comm.get(t_key)))
+		# Display exactly two decimals (the stored trait keeps full precision until the player edits it).
+		sb.set_value_no_signal(snappedf(float(comm.get(t_key)), 0.01))
 	_refresh_trait_spins_editable_state()
+	_refresh_growth_readout()
 
 
 func _refresh_trait_spins_editable_state() -> void:
@@ -561,13 +613,26 @@ func _rebuild_community_leaderboard() -> void:
 		row_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		row_btn.add_theme_font_size_override("font_size", 11)
 		var status_str: String = (
-			"W:%.1f S:%.2f [%d]" % [comm.wealth, comm.strength, comm.owned_tile_ids.size()]
+			"W:%s S:%s [%d]" % [
+				CommunityData.format_wealth_readout(comm.wealth),
+				CommunityData.format_wealth_readout(comm.strength),
+				comm.owned_tile_ids.size()
+			]
 			if comm.alive else ("DEAD (T%d)" % comm.eliminated_on_turn)
 		)
 		var prefix_mark: String = "■ ★ " if comm.is_custom else "■ "
 		var full_line: String = "%s%s — %s" % [prefix_mark, comm.community_name, status_str]
 		row_btn.text = full_line
-		row_btn.tooltip_text = full_line
+		if comm.alive:
+			row_btn.tooltip_text = "%s, W:%s (+%s/t), S: %s, [Owns %d tiles]" % [
+				comm.community_name,
+				CommunityData.format_value_full(comm.wealth),
+				CommunityData.format_value_full(comm.wealth_growth),
+				CommunityData.format_value_full(comm.strength),
+				comm.owned_tile_ids.size()
+			]
+		else:
+			row_btn.tooltip_text = full_line
 		UiThemeHelper.style_button(row_btn, comm.id == selected_community_id, comm.color, 6, 2)
 		if not comm.alive:
 			row_btn.modulate = Color(0.65, 0.62, 0.60, 0.80)
@@ -597,14 +662,14 @@ func _update_selected_community_summary_and_trace() -> void:
 	var comm: CommunityData = simulation.communities[selected_community_id]
 	var state_tag: String = "ALIVE" if comm.alive else ("ELIMINATED (T%d)" % comm.eliminated_on_turn)
 	var custom_tag: String = " [Custom]" if comm.is_custom else ""
-	_community_summary_lbl.text = "%s%s (#%d) — %s\nW: %.2f (+%.2f/t) | Str: %.3f | Hexes: %d | Act: %s" % [
+	_community_summary_lbl.text = "%s%s (#%d) — %s\nW: %s | Growth: %s/t | Str: %s | Hexes: %d | Act: %s" % [
 		comm.community_name,
 		custom_tag,
 		comm.id,
 		state_tag,
-		comm.wealth,
-		comm.wealth_growth,
-		comm.strength,
+		CommunityData.format_wealth_readout(comm.wealth),
+		CommunityData.format_value_full(comm.wealth_growth),
+		CommunityData.format_wealth_readout(comm.strength),
 		comm.owned_tile_ids.size(),
 		comm.last_action_type,
 	]

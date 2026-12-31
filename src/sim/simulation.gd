@@ -28,6 +28,10 @@ var last_turn_report: SimEvents.TurnReport = null
 var recent_logs: Array[String] = []
 var _current_iter_log_count: int = 0
 const MAX_STORED_LOGS: int = 250
+const MAX_STORED_LOG_TURNS: int = 40
+
+# Collapsible intra-iteration log: [{ "iteration": int, "turn": int, "entries": Array[SimEvents.LogEntry] }]
+var recent_log_turns: Array = []
 
 # Step-back history (oldest -> newest), cleared on new epoch
 const MAX_TURN_HISTORY: int = 200
@@ -55,6 +59,7 @@ class TurnSnapshot extends RefCounted:
 	var discarded_community_count: int = 0
 	var last_turn_report: SimEvents.TurnReport = null
 	var recent_logs: Array[String] = []
+	var recent_log_turns: Array = []
 	var current_iter_log_count: int = 0
 
 
@@ -86,6 +91,7 @@ func start_new_epoch(sim_config: SimConfig) -> void:
 	epoch_custom_entries.clear()
 	epoch_custom_win_counts.clear()
 	recent_logs.clear()
+	recent_log_turns.clear()
 	_turn_history.clear()
 	_start_iteration(1, true)
 	var active_custom_n: int = mini(_epoch_base_config.custom_communities.size(), spawned_community_count)
@@ -119,6 +125,7 @@ func _start_iteration(iter_num: int, is_fresh_epoch: bool = false) -> void:
 	last_turn_report = SimEvents.TurnReport.new()
 	last_turn_report.turn_number = 0
 	_current_iter_log_count = 0
+	_begin_log_turn_group()
 	var custom_active: int = mini(config.custom_communities.size(), spawned_community_count)
 	var prefix: String = "[New Epoch • Iter 1]" if is_fresh_epoch else ("[Iter %d]" % current_iteration)
 	var init_msg: String = "%s World generated (seed %d): %d hexes (%d passable), %d communities spawned" % [
@@ -134,7 +141,7 @@ func _start_iteration(iter_num: int, is_fresh_epoch: bool = false) -> void:
 		init_msg += " (%d surplus communities discarded)." % discarded_community_count
 	else:
 		init_msg += "."
-	_push_log(init_msg)
+	_log_entry(last_turn_report, "system", init_msg, "")
 
 
 func set_peaceful_end_turns(turns: int) -> void:
@@ -191,7 +198,7 @@ func end_current_iteration_all_win() -> SimEvents.TurnReport:
 	for comm in communities:
 		if comm.alive:
 			survivors.append(comm)
-	var summary: SimEvents.IterationSummary = _record_iteration_completion(survivors, "Manual End (All Win)")
+	var summary: SimEvents.IterationSummary = _record_iteration_completion(survivors, "Manual End (All Win)", report)
 	report.iteration_ended = true
 	report.iteration_summary = summary
 	_start_iteration(current_iteration + 1, false)
@@ -207,6 +214,10 @@ func abandon_current_iteration() -> void:
 	if to_remove > 0:
 		recent_logs.resize(recent_logs.size() - to_remove)
 	_current_iter_log_count = 0
+	# Drop this iteration's log groups too, so abandoned turns never reappear in the collapsible log
+	for idx in range(recent_log_turns.size() - 1, -1, -1):
+		if int(recent_log_turns[idx]["iteration"]) == current_iteration:
+			recent_log_turns.remove_at(idx)
 	_start_iteration(current_iteration + 1, false)
 
 
@@ -252,6 +263,7 @@ func step_back() -> bool:
 
 	last_turn_report = snap.last_turn_report
 	recent_logs = snap.recent_logs
+	recent_log_turns = snap.recent_log_turns
 	_current_iter_log_count = snap.current_iter_log_count
 	return true
 
@@ -282,6 +294,7 @@ func _push_turn_snapshot() -> void:
 
 	snap.last_turn_report = last_turn_report
 	snap.recent_logs = recent_logs.duplicate()
+	snap.recent_log_turns = recent_log_turns.duplicate(true)
 	snap.current_iter_log_count = _current_iter_log_count
 
 	_turn_history.append(snap)
@@ -294,6 +307,7 @@ func step_turn() -> SimEvents.TurnReport:
 	current_turn += 1
 	var report := SimEvents.TurnReport.new()
 	report.turn_number = current_turn
+	_begin_log_turn_group()
 
 	for tile in grid.tiles:
 		tile.last_event_summary = ""
@@ -305,8 +319,8 @@ func step_turn() -> SimEvents.TurnReport:
 		if not comm.alive:
 			continue
 		var total_res: int = comm.total_tile_resources(grid.tiles)
-		comm.wealth_growth = float(total_res) * maxf(0.0, comm.productivity)
-		comm.wealth += comm.wealth_growth
+		comm.wealth_growth = CommunityData.snap_value(float(total_res) * maxf(0.0, comm.productivity))
+		comm.wealth = CommunityData.snap_value(comm.wealth + comm.wealth_growth)
 
 	# -------------------------------------------------------------------------
 	# Phase 2: Pre-Resolution Strength & Wealth Snapshot
@@ -318,7 +332,7 @@ func step_turn() -> SimEvents.TurnReport:
 			comm.strength = 0.0
 			continue
 		comm.snapshot_wealth = comm.wealth
-		comm.snapshot_strength = comm.wealth * (maxf(0.0, comm.militarism) * 0.01)
+		comm.snapshot_strength = CommunityData.snap_value(comm.wealth * (maxf(0.0, comm.militarism) * 0.01))
 		comm.strength = comm.snapshot_strength
 
 	# -------------------------------------------------------------------------
@@ -330,6 +344,16 @@ func step_turn() -> SimEvents.TurnReport:
 			continue
 		var act: SimEvents.IntendedAction = _evaluate_community_action(comm)
 		intended_actions.append(act)
+		# Header counts are per acting community, so 4 attackers on one hex read as 4x Conquest.
+		match act.kind:
+			SimEvents.ActionKind.CLAIM:
+				report.expansion_count += 1
+			SimEvents.ActionKind.CONQUER:
+				report.conquest_count += 1
+			SimEvents.ActionKind.RAID:
+				report.raid_count += 1
+			_:
+				report.rest_count += 1
 
 	# -------------------------------------------------------------------------
 	# Phase 4 & 5: Simultaneous Combat, Raid & Loot Demand Calculation
@@ -383,17 +407,34 @@ func step_turn() -> SimEvents.TurnReport:
 			pending_tile_owners[tid] = claimant_id
 			report.claims_count += 1
 			tile.last_event_summary = "Claimed by %s" % communities[claimant_id].community_name
+			_log_entry(
+				report,
+				"claim",
+				"%s claims free hex(%d,%d)" % [communities[claimant_id].community_name, tile.col, tile.row],
+				""
+			)
 			report.battles.append(b_rep)
 			continue
 
 		# Contested unowned tile OR attack on owned tile.
 		var battle_dmg: Dictionary = {} # participant_id -> damage suffered in this tile battle
+		for aid_var in attackers:
+			var aid_i: int = int(aid_var)
+			b_rep.attacker_strengths[aid_i] = communities[aid_i].snapshot_strength
+			b_rep.attacker_devastations[aid_i] = maxf(0.0, communities[aid_i].devastation)
+		if orig_owner != -1:
+			b_rep.defender_snapshot_wealth = communities[orig_owner].snapshot_wealth
+			b_rep.raw_damage_by_community[orig_owner] = 0.0
+		# Snapshot each participant's wealth before damage is accumulated, so logging stays exact.
+		for aid_var in attackers:
+			var aid_pre: int = int(aid_var)
+			b_rep.raw_damage_by_community[aid_pre] = communities[aid_pre].snapshot_wealth
+
+		var def_strength: float = communities[orig_owner].snapshot_strength if orig_owner != -1 else 0.0
 		if orig_owner != -1:
 			battle_dmg[orig_owner] = 0.0
 		for aid in attackers:
 			battle_dmg[int(aid)] = 0.0
-
-		var def_strength: float = communities[orig_owner].snapshot_strength if orig_owner != -1 else 0.0
 
 		# Defender <-> Attacker damage (attacker deals strength * devastation on defender's soil; defender deals base strength).
 		if orig_owner != -1:
@@ -401,9 +442,9 @@ func step_turn() -> SimEvents.TurnReport:
 			for aid_var in attackers:
 				var aid: int = int(aid_var)
 				var att: CommunityData = communities[aid]
-				def_taken += att.snapshot_strength * maxf(0.0, att.devastation)
-				battle_dmg[aid] = float(battle_dmg[aid]) + def_strength
-			battle_dmg[orig_owner] = def_taken
+				def_taken += CommunityData.snap_value(att.snapshot_strength * maxf(0.0, att.devastation))
+				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + def_strength)
+			battle_dmg[orig_owner] = CommunityData.snap_value(def_taken)
 
 		# Competing attackers clashing in the field deal base strength (no devastation) to each other.
 		if attackers.size() > 1:
@@ -413,16 +454,17 @@ func step_turn() -> SimEvents.TurnReport:
 			for aid_var in attackers:
 				var aid: int = int(aid_var)
 				var other_strength: float = sum_att_strength - communities[aid].snapshot_strength
-				battle_dmg[aid] = float(battle_dmg[aid]) + other_strength
+				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + other_strength)
 
 		b_rep.damage_by_community = battle_dmg
 		for pid in battle_dmg.keys():
-			total_damage[int(pid)] += float(battle_dmg[pid])
+			total_damage[int(pid)] = CommunityData.snap_value(total_damage[int(pid)] + float(battle_dmg[pid]))
+			b_rep.raw_damage_by_community[int(pid)] = float(battle_dmg[pid])
 
 		# Determine battle winner using pre-combat Strength and survival in this battle.
 		var def_survives: bool = false
 		if orig_owner != -1:
-			def_survives = (communities[orig_owner].snapshot_wealth - float(battle_dmg[orig_owner])) > 0.0
+			def_survives = (communities[orig_owner].snapshot_wealth - float(battle_dmg.get(orig_owner, 0.0))) > 0.0
 
 		var best_attacker_id: int = -1
 		var best_attacker_str: float = -1.0
@@ -431,7 +473,7 @@ func step_turn() -> SimEvents.TurnReport:
 		for aid_var in attackers:
 			var aid: int = int(aid_var)
 			var att: CommunityData = communities[aid]
-			var att_survives: bool = (att.snapshot_wealth - float(battle_dmg[aid])) > 0.0
+			var att_survives: bool = (att.snapshot_wealth - float(battle_dmg.get(aid, 0.0))) > 0.0
 			var tie_roll: float = rng.next_float()
 			if not att_survives:
 				continue
@@ -455,7 +497,8 @@ func step_turn() -> SimEvents.TurnReport:
 				b_rep.ownership_changed = true
 				pending_tile_owners[tid] = best_attacker_id
 				var win_comm: CommunityData = communities[best_attacker_id]
-				var raw_conq_loot: float = win_comm.snapshot_strength * clampf(win_comm.pillage_effectiveness, 0.0, 1.0)
+				var raw_conq_loot: float = CommunityData.snap_value(win_comm.snapshot_strength * clampf(win_comm.pillage_effectiveness, 0.0, 1.0))
+				b_rep.raw_loot_demand = raw_conq_loot
 				loot_demands.append({
 					"looter": best_attacker_id,
 					"victim": orig_owner,
@@ -486,18 +529,25 @@ func step_turn() -> SimEvents.TurnReport:
 		var att: CommunityData = communities[r_act.actor_id]
 		var def_comm: CommunityData = communities[r_act.target_community_id]
 
-		var att_dmg: float = def_comm.snapshot_strength * (1.0 - clampf(att.raiding_mobility, 0.0, 1.0))
-		var def_dmg: float = att.snapshot_strength * maxf(0.0, att.devastation)
-		var raw_raid_loot: float = att.snapshot_strength * clampf(att.pillage_effectiveness, 0.0, 1.0)
+		var att_dmg: float = CommunityData.snap_value(def_comm.snapshot_strength * (1.0 - clampf(att.raiding_mobility, 0.0, 1.0)))
+		var def_dmg: float = CommunityData.snap_value(att.snapshot_strength * maxf(0.0, att.devastation))
+		var raw_raid_loot: float = CommunityData.snap_value(att.snapshot_strength * clampf(att.pillage_effectiveness, 0.0, 1.0))
 
-		total_damage[att.id] += att_dmg
-		total_damage[def_comm.id] += def_dmg
+		total_damage[att.id] = CommunityData.snap_value(total_damage[att.id] + att_dmg)
+		total_damage[def_comm.id] = CommunityData.snap_value(total_damage[def_comm.id] + def_dmg)
 
 		var r_rep := SimEvents.RaidReport.new()
 		r_rep.attacker_id = att.id
 		r_rep.defender_id = def_comm.id
 		r_rep.attacker_damage = att_dmg
 		r_rep.defender_damage = def_dmg
+		r_rep.attacker_snapshot_strength = att.snapshot_strength
+		r_rep.defender_snapshot_strength = def_comm.snapshot_strength
+		r_rep.raiding_mobility = maxf(0.0, att.raiding_mobility)
+		r_rep.devastation = maxf(0.0, att.devastation)
+		r_rep.pillage_effectiveness = clampf(att.pillage_effectiveness, 0.0, 1.0)
+		r_rep.defender_snapshot_wealth = def_comm.snapshot_wealth
+		r_rep.raw_loot_demand = raw_raid_loot
 
 		loot_demands.append({
 			"looter": att.id,
@@ -536,75 +586,199 @@ func step_turn() -> SimEvents.TurnReport:
 		var scale_factor: float = 1.0
 		if total_demand > avail_wealth and total_demand > 0.0:
 			scale_factor = avail_wealth / total_demand
-		var actual_loot: float = raw_amt * scale_factor
+		var actual_loot: float = CommunityData.snap_value(raw_amt * scale_factor)
 
-		loot_gained[looter_id] += actual_loot
-		loot_lost[vic_id] += actual_loot
+		loot_gained[looter_id] = CommunityData.snap_value(loot_gained[looter_id] + actual_loot)
+		loot_lost[vic_id] = CommunityData.snap_value(loot_lost[vic_id] + actual_loot)
 
 		if bool(item["is_raid"]):
 			var r_rep: SimEvents.RaidReport = report.raids[int(item["ref_idx"])]
 			r_rep.loot_transferred = actual_loot
+			r_rep.loot_scale_factor = scale_factor
 		else:
 			var b_rep: SimEvents.BattleReport = report.battles[int(item["ref_idx"])]
 			b_rep.loot_transferred = actual_loot
+			b_rep.loot_scale_factor = scale_factor
 
 	# Apply tile ownership updates from Phase 4
 	for tid_key in pending_tile_owners.keys():
 		grid.tiles[int(tid_key)].owner_id = int(pending_tile_owners[tid_key])
 
-	# Format battle & raid log lines now that final loot transfers are resolved
+	# Format battle & raid log entries now that final loot transfers are resolved
 	for b_rep_item in report.battles:
 		var b_rep: SimEvents.BattleReport = b_rep_item
 		if b_rep.is_uncontested_claim:
 			continue
 		var tile: HexTileData = grid.tiles[b_rep.tile_id]
-		var att_names: Array[String] = []
-		for aid in b_rep.attacker_ids:
-			att_names.append(communities[aid].community_name)
-		var joined_atts: String = ", ".join(att_names)
+		var attacker_count: int = b_rep.attacker_ids.size()
+		var headline: String = ""
+		var lines: Array[String] = []
 		if b_rep.original_owner_id != -1:
-			var def_name: String = communities[b_rep.original_owner_id].community_name
+			# Attack on an owned hex
+			var def_comm: CommunityData = communities[b_rep.original_owner_id]
+			var def_own_dmg: float = float(b_rep.raw_damage_by_community.get(b_rep.original_owner_id, 0.0))
+			headline = "Combat at hex (%d,%d) [%s, res %d] — %d attacker(s) vs %s" % [
+				tile.col, tile.row, tile.terrain_name(), tile.resource, attacker_count, def_comm.community_name
+			]
+			lines.append(headline)
+			lines.append("")
+			lines.append("Defender %s" % def_comm.community_name)
+			lines.append("  wealth   %s" % CommunityData.format_value_full(b_rep.defender_snapshot_wealth))
+			lines.append("  strength %s" % CommunityData.format_value_full(def_comm.snapshot_strength))
+			lines.append("")
+			var att_sum_dealt: float = 0.0
+			for aid in b_rep.attacker_ids:
+				var att_comm: CommunityData = communities[aid]
+				var att_str: float = float(b_rep.attacker_strengths.get(aid, att_comm.snapshot_strength))
+				var dev: float = float(b_rep.attacker_devastations.get(aid, 0.0))
+				var dealt: float = att_str * dev
+				var taken: float = float(b_rep.raw_damage_by_community.get(aid, 0.0))
+				att_sum_dealt += dealt
+				lines.append("Attacker %s" % att_comm.community_name)
+				lines.append("  dealt  %s strength x %s devastation = %s damage" % [
+					CommunityData.format_value_full(att_str),
+					CommunityData.format_value_full(dev),
+					CommunityData.format_value_full(dealt)
+				])
+				lines.append("  took   %s damage = defender %s + rival attackers %s (no reduction in combat)" % [
+					CommunityData.format_value_full(taken),
+					CommunityData.format_value_full(def_comm.snapshot_strength),
+					CommunityData.format_value_full(maxf(0.0, taken - def_comm.snapshot_strength))
+				])
+				lines.append("")
+			var def_left: float = b_rep.defender_snapshot_wealth - def_own_dmg
+			var best_id: int = -1
+			var best_str: float = -1.0
+			for aid in b_rep.attacker_ids:
+				var str_val: float = float(b_rep.attacker_strengths.get(aid, 0.0))
+				if str_val > best_str:
+					best_str = str_val
+					best_id = aid
+			lines.append("Outcome")
+			lines.append("  defender %s: %s - %s damage = %s left  ->  %s" % [
+				def_comm.community_name,
+				CommunityData.format_value_full(b_rep.defender_snapshot_wealth),
+				CommunityData.format_value_full(def_own_dmg),
+				CommunityData.format_value_full(def_left),
+				"survived" if def_left > 0.0 else "fell"
+			])
+			lines.append("  strongest attacker %s %s vs defender %s" % [
+				communities[best_id].community_name if best_id != -1 else "none",
+				CommunityData.format_value_full(best_str if best_id != -1 else 0.0),
+				CommunityData.format_value_full(def_comm.snapshot_strength)
+			])
+			lines.append("  dealt to attackers (combined) %s" % CommunityData.format_value_full(att_sum_dealt))
 			if b_rep.winner_id == b_rep.original_owner_id:
-				b_rep.summary = "[Iter %d • T%d] Battle at (%d,%d): %s repelled %s." % [
-					current_iteration, current_turn, tile.col, tile.row, def_name, joined_atts
-				]
+				lines.append("  winner: %s holds the hex (ties favour the defender)" % def_comm.community_name)
 			elif b_rep.winner_id != -1:
-				var win_name: String = communities[b_rep.winner_id].community_name
-				b_rep.summary = "[Iter %d • T%d] Conquest at (%d,%d): %s took hex from %s (loot %.1f)." % [
-					current_iteration, current_turn, tile.col, tile.row, win_name, def_name, b_rep.loot_transferred
-				]
+				var win_comm: CommunityData = communities[b_rep.winner_id]
+				lines.append("  winner: %s takes the hex" % win_comm.community_name)
+				lines.append("  loot   %s strength x %s pillage = %s demand (capped at %s) -> %s looted" % [
+					CommunityData.format_value_full(win_comm.snapshot_strength),
+					CommunityData.format_value_full(clampf(win_comm.pillage_effectiveness, 0.0, 1.0)),
+					CommunityData.format_value_full(b_rep.raw_loot_demand),
+					CommunityData.format_value_full(b_rep.defender_snapshot_wealth),
+					CommunityData.format_value_full(b_rep.loot_transferred)
+				])
 			else:
-				b_rep.summary = "[Iter %d • T%d] Mutual destruction at (%d,%d) between %s and %s." % [
-					current_iteration, current_turn, tile.col, tile.row, def_name, joined_atts
-				]
+				lines.append("  winner: none — defender and every attacker fell; the hex reverts to unowned")
 		else:
+			# Contested unowned hex
+			headline = "Skirmish at free hex (%d,%d) [%s, res %d] — %d attacker(s), no owner" % [
+				tile.col, tile.row, tile.terrain_name(), tile.resource, attacker_count
+			]
+			lines.append(headline)
+			lines.append("")
+			for aid in b_rep.attacker_ids:
+				var att_comm2: CommunityData = communities[aid]
+				var rival_parts: PackedStringArray = PackedStringArray()
+				for other_id in b_rep.attacker_ids:
+					if other_id == aid:
+						continue
+					rival_parts.append(CommunityData.format_value_full(float(b_rep.attacker_strengths.get(other_id, 0.0))))
+				var rival_sum_text: String = " + ".join(rival_parts) if not rival_parts.is_empty() else "0"
+				lines.append("Attacker %s" % att_comm2.community_name)
+				lines.append("  strength %s" % CommunityData.format_value_full(float(b_rep.attacker_strengths.get(aid, 0.0))))
+				lines.append("  took   %s damage = %s combined strength of the other %d attacker(s) (no reduction in combat)" % [
+					CommunityData.format_value_full(float(b_rep.raw_damage_by_community.get(aid, 0.0))),
+					rival_sum_text,
+					b_rep.attacker_ids.size() - 1
+				])
+				lines.append("")
+			lines.append("Outcome")
 			if b_rep.winner_id != -1:
-				b_rep.summary = "[Iter %d • T%d] Skirmish at free hex (%d,%d): %s prevailed over %s." % [
-					current_iteration, current_turn, tile.col, tile.row, communities[b_rep.winner_id].community_name, joined_atts
-				]
+				lines.append("  winner: %s claims the free hex (highest surviving strength)" % communities[b_rep.winner_id].community_name)
 			else:
-				b_rep.summary = "[Iter %d • T%d] Skirmish at free hex (%d,%d): no survivors (%s)." % [
-					current_iteration, current_turn, tile.col, tile.row, joined_atts
-				]
-		tile.last_event_summary = b_rep.summary
-		report.log_lines.append(b_rep.summary)
-		_push_log(b_rep.summary)
+				lines.append("  winner: none — no attacker survived; the hex stays unowned")
+		b_rep.summary = headline
+		b_rep.detail = "\n".join(lines)
+		tile.last_event_summary = "[Iter %d • T%d] %s" % [current_iteration, current_turn, headline]
+		_log_entry(report, "combat", headline, b_rep.detail)
 
 	for r_rep_item in report.raids:
 		var r_rep: SimEvents.RaidReport = r_rep_item
-		var att_name: String = communities[r_rep.attacker_id].community_name
-		var def_name: String = communities[r_rep.defender_id].community_name
-		r_rep.summary = "[Iter %d • T%d] Raid: %s raided %s (loot %.1f, raider dmg %.1f, target dmg %.1f)." % [
-			current_iteration, current_turn, att_name, def_name, r_rep.loot_transferred, r_rep.attacker_damage, r_rep.defender_damage
+		var raid_att: CommunityData = communities[r_rep.attacker_id]
+		var raid_def: CommunityData = communities[r_rep.defender_id]
+		var raid_headline: String = "Raid: %s -> %s" % [raid_att.community_name, raid_def.community_name]
+		var raid_lines: Array[String] = []
+		raid_lines.append(raid_headline)
+		raid_lines.append("")
+		raid_lines.append("Snapshot")
+		raid_lines.append("  raider  wealth %s   strength %s" % [
+			CommunityData.format_value_full(raid_att.snapshot_wealth),
+			CommunityData.format_value_full(r_rep.attacker_snapshot_strength)
+		])
+		raid_lines.append("  target  wealth %s   strength %s" % [
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
+			CommunityData.format_value_full(r_rep.defender_snapshot_strength)
+		])
+		raid_lines.append("")
+		raid_lines.append("Damage")
+		raid_lines.append("  raider takes %s strength x (1 - %s mobility) = %s" % [
+			CommunityData.format_value_full(r_rep.defender_snapshot_strength),
+			CommunityData.format_value_full(r_rep.raiding_mobility),
+			CommunityData.format_value_full(r_rep.attacker_damage)
+		])
+		raid_lines.append("  target takes %s strength x %s devastation = %s" % [
+			CommunityData.format_value_full(r_rep.attacker_snapshot_strength),
+			CommunityData.format_value_full(r_rep.devastation),
+			CommunityData.format_value_full(r_rep.defender_damage)
+		])
+		raid_lines.append("")
+		raid_lines.append("Loot")
+		var loot_line: String = "  demand %s strength x %s pillage = %s (capped at target snapshot wealth %s)" % [
+			CommunityData.format_value_full(r_rep.attacker_snapshot_strength),
+			CommunityData.format_value_full(r_rep.pillage_effectiveness),
+			CommunityData.format_value_full(r_rep.raw_loot_demand),
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth)
 		]
-		report.log_lines.append(r_rep.summary)
-		_push_log(r_rep.summary)
+		if not is_equal_approx(r_rep.loot_scale_factor, 1.0):
+			loot_line += ", scaled by %s (demands exceeded the target's snapshot wealth)" % CommunityData.format_value_full(r_rep.loot_scale_factor)
+		loot_line += " -> %s looted" % CommunityData.format_value_full(r_rep.loot_transferred)
+		raid_lines.append(loot_line)
+		raid_lines.append("")
+		raid_lines.append("Wealth after")
+		raid_lines.append("  raider  %s -> %s  (damage -%s, loot +%s)" % [
+			CommunityData.format_value_full(raid_att.snapshot_wealth),
+			CommunityData.format_value_full(raid_att.snapshot_wealth - r_rep.attacker_damage + r_rep.loot_transferred),
+			CommunityData.format_value_full(r_rep.attacker_damage),
+			CommunityData.format_value_full(r_rep.loot_transferred)
+		])
+		raid_lines.append("  target  %s -> %s  (damage -%s, loot -%s)" % [
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth - r_rep.defender_damage - r_rep.loot_transferred),
+			CommunityData.format_value_full(r_rep.defender_damage),
+			CommunityData.format_value_full(r_rep.loot_transferred)
+		])
+		r_rep.summary = raid_headline
+		r_rep.detail = "\n".join(raid_lines)
+		_log_entry(report, "raid", raid_headline, r_rep.detail)
 
 	# Apply all accumulated damage and loot transfers simultaneously
 	for comm in communities:
 		if not comm.alive:
 			continue
-		comm.wealth = comm.wealth - total_damage[comm.id] - loot_lost[comm.id] + loot_gained[comm.id]
+		comm.wealth = CommunityData.snap_value(comm.wealth - total_damage[comm.id] - loot_lost[comm.id] + loot_gained[comm.id])
 
 	# -------------------------------------------------------------------------
 	# Phase 7: Elimination (Wealth <= 0 OR 0 Owned Tiles) & Finalize Turn State
@@ -613,7 +787,7 @@ func step_turn() -> SimEvents.TurnReport:
 		if not comm.alive:
 			continue
 		if comm.wealth <= 0.0:
-			_eliminate_community(comm, report, "perished (wealth depleted)")
+			_eliminate_community(comm, report, "perished (wealth depleted)", total_damage, loot_lost, loot_gained)
 
 	# Release territory of wealth-eliminated communities and rebuild owned_tile_ids
 	for comm in communities:
@@ -631,20 +805,18 @@ func step_turn() -> SimEvents.TurnReport:
 		if not comm.alive:
 			continue
 		if comm.owned_tile_ids.is_empty():
-			_eliminate_community(comm, report, "lost all territory (0 hexes)")
+			_eliminate_community(comm, report, "lost all territory (0 hexes)", total_damage, loot_lost, loot_gained)
 
 	# Refresh post-turn preview stats for HUD inspection
 	for comm in communities:
 		if not comm.alive:
 			continue
 		var next_res: int = comm.total_tile_resources(grid.tiles)
-		comm.wealth_growth = float(next_res) * maxf(0.0, comm.productivity)
-		comm.strength = comm.wealth * (maxf(0.0, comm.militarism) * 0.01)
+		comm.wealth_growth = CommunityData.snap_value(float(next_res) * maxf(0.0, comm.productivity))
+		comm.strength = CommunityData.snap_value(comm.wealth * (maxf(0.0, comm.militarism) * 0.01))
 
-	if report.claims_count > 0 and report.battles.size() == report.claims_count and report.raids.is_empty() and report.eliminated_ids.is_empty():
-		var claim_msg: String = "[Iter %d • T%d] %d peaceful hex claim(s)." % [current_iteration, current_turn, report.claims_count]
-		report.log_lines.append(claim_msg)
-		_push_log(claim_msg)
+	# Per-turn action counts for the collapsible log header (acting communities only; a defender is never counted)
+	_set_current_log_turn_summary(_format_turn_log_summary(report))
 
 	# Track peaceful turns (no expansion claims, conquest attacks, or raids)
 	var had_expansion_or_aggression: bool = (not report.battles.is_empty()) or (not report.raids.is_empty())
@@ -678,7 +850,7 @@ func step_turn() -> SimEvents.TurnReport:
 		end_reason = "Peaceful End (%d quiet turns)" % peaceful_turns
 
 	if should_end_iter:
-		var summary: SimEvents.IterationSummary = _record_iteration_completion(remaining_alive, end_reason)
+		var summary: SimEvents.IterationSummary = _record_iteration_completion(remaining_alive, end_reason, report)
 		report.iteration_ended = true
 		report.iteration_summary = summary
 		_start_iteration(current_iteration + 1, false)
@@ -687,7 +859,14 @@ func step_turn() -> SimEvents.TurnReport:
 	return report
 
 
-func _eliminate_community(comm: CommunityData, report: SimEvents.TurnReport, reason: String) -> void:
+func _eliminate_community(
+	comm: CommunityData,
+	report: SimEvents.TurnReport,
+	reason: String,
+	total_damage: Array[float],
+	loot_lost: Array[float],
+	loot_gained: Array[float]
+) -> void:
 	comm.alive = false
 	comm.wealth = 0.0
 	comm.wealth_growth = 0.0
@@ -695,14 +874,20 @@ func _eliminate_community(comm: CommunityData, report: SimEvents.TurnReport, rea
 	comm.eliminated_on_turn = current_turn
 	comm.last_action_type = "ELIMINATED"
 	report.eliminated_ids.append(comm.id)
-	var elim_msg: String = "[Iter %d • T%d] Elimination: %s %s." % [
-		current_iteration, current_turn, comm.community_name, reason
-	]
-	report.log_lines.append(elim_msg)
-	_push_log(elim_msg)
+	var elim_msg: String = "Elimination: %s %s" % [comm.community_name, reason]
+	var elim_detail: String = (
+		"  wealth after growth %s - %s damage - %s loot lost + %s loot gained = %s -> eliminated" % [
+			CommunityData.format_value_full(comm.snapshot_wealth + comm.wealth_growth),
+			CommunityData.format_value_full(total_damage[comm.id]),
+			CommunityData.format_value_full(loot_lost[comm.id]),
+			CommunityData.format_value_full(loot_gained[comm.id]),
+			CommunityData.format_value_full(comm.wealth)
+		]
+	)
+	_log_entry(report, "elimination", elim_msg, elim_detail)
 
 
-func _record_iteration_completion(winners: Array[CommunityData], reason: String) -> SimEvents.IterationSummary:
+func _record_iteration_completion(winners: Array[CommunityData], reason: String, report: SimEvents.TurnReport = null) -> SimEvents.IterationSummary:
 	var summary := SimEvents.IterationSummary.new()
 	summary.iteration_number = current_iteration
 	summary.iteration_seed = config.world_seed
@@ -731,14 +916,14 @@ func _record_iteration_completion(winners: Array[CommunityData], reason: String)
 	iteration_history.append(summary)
 
 	var win_list_str: String = ", ".join(summary.winner_names) if not summary.winner_names.is_empty() else "None"
-	var done_msg: String = "[Iter %d Complete • T%d • %s] %d winner(s): %s." % [
+	var done_msg: String = "Iteration %d complete — %s at turn %d: %d winner(s): %s" % [
 		summary.iteration_number,
-		summary.end_turn,
 		summary.end_reason,
+		summary.end_turn,
 		summary.winner_count,
 		win_list_str,
 	]
-	_push_log(done_msg)
+	_log_entry(report, "iteration", done_msg, "")
 	return summary
 
 
@@ -987,6 +1172,72 @@ func _push_log(line: String) -> void:
 	if recent_logs.size() > MAX_STORED_LOGS:
 		recent_logs.remove_at(0)
 		_current_iter_log_count = mini(_current_iter_log_count, recent_logs.size())
+
+
+func _begin_log_turn_group() -> void:
+	## Opens the group that this turn's log entries are collected into.
+	recent_log_turns.append({
+		"iteration": current_iteration,
+		"turn": current_turn,
+		"entries": [],
+		"summary": "",
+	})
+	while recent_log_turns.size() > MAX_STORED_LOG_TURNS:
+		recent_log_turns.remove_at(0)
+
+
+func _set_current_log_turn_summary(summary: String) -> void:
+	if recent_log_turns.is_empty():
+		_begin_log_turn_group()
+	recent_log_turns[recent_log_turns.size() - 1]["summary"] = summary
+
+
+func _format_turn_log_summary(report: SimEvents.TurnReport) -> String:
+	## "6x peaceful expansion, 1x Skirmish, 4x Conquest, 2x Raid" — zero categories are omitted.
+	## Counts are per acting community, so 4 attackers on one hex read as 4x Conquest.
+	var parts: PackedStringArray = PackedStringArray()
+	# A claim is only "peaceful" when the hex was uncontested; two communities racing for the
+	# same free hex is a Skirmish, not peaceful expansion.
+	var peaceful: int = report.claims_count
+	var skirmish: int = maxi(0, report.expansion_count - report.claims_count)
+	if peaceful > 0:
+		parts.append("%dx peaceful expansion" % peaceful)
+	if skirmish > 0:
+		parts.append("%dx Skirmish" % skirmish)
+	if report.rest_count > 0:
+		parts.append("%dx rest" % report.rest_count)
+	if report.conquest_count > 0:
+		parts.append("%dx Conquest" % report.conquest_count)
+	if report.raid_count > 0:
+		parts.append("%dx Raid" % report.raid_count)
+	if not report.eliminated_ids.is_empty():
+		parts.append("%dx elimination" % report.eliminated_ids.size())
+	return ", ".join(parts)
+
+
+func _current_log_turn_entries() -> Array:
+	if recent_log_turns.is_empty():
+		_begin_log_turn_group()
+	return recent_log_turns[recent_log_turns.size() - 1]["entries"]
+
+
+func _log_entry(report: SimEvents.TurnReport, kind: String, summary: String, detail: String) -> void:
+	## Records one event for the collapsible log and mirrors it into the flat text stream.
+	var entry := SimEvents.LogEntry.new()
+	entry.kind = kind
+	entry.summary = summary
+	entry.detail = detail
+	entry.iteration = current_iteration
+	entry.turn = current_turn
+	if report != null:
+		report.log_entries.append(entry)
+		report.log_lines.append(summary)
+		if not detail.is_empty():
+			report.log_lines.append(detail)
+	_current_log_turn_entries().append(entry)
+	_push_log("[Iter %d • T%d] %s" % [current_iteration, current_turn, summary])
+	if not detail.is_empty():
+		_push_log(detail)
 
 
 func compute_state_hash() -> int:

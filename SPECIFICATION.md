@@ -82,7 +82,15 @@ All decisions are self-centered (evaluating own winnability and net economic gai
   - **Peaceful Stalemate (`peaceful_end_turns`):** If no expansion (`CLAIM`) or aggression (`CONQUER` / `RAID`) occurs for `peaceful_end_turns` consecutive turns (default `25`, configurable live), the iteration ends and **all remaining alive communities** are declared co-winners.
 - **Right Column Tabs (`New Epoch` | `Log` | `Epoch Log`):**
   - **`New Epoch`** (default, left-most tab): Stacks collapsible **Map Seed & World Details**, collapsible **Trait Distributions** (with `Uniform` checkboxes and `Mean` spinboxes), collapsible **Custom Communities**, and the **Generate New Epoch** button section.
-  - **`Log`** (middle tab): Live turn-by-turn event stream.
+  - **`Log`** (middle tab): Collapsible live event stream, rebuilt per turn.
+    - Each turn is a header (`Iter 1 • Turn 12`) that expands or collapses every event of that turn.
+    - The header carries that turn's action counts, counted **per acting community**: `2x peaceful expansion, 4x Skirmish, 1x rest, 4x Conquest, 2x Raid`. Four communities attacking one hex read as `4x Conquest` (and four raiding the same neighbour as `4x Raid`); a defending community is never counted. Zero categories are omitted, and `Nx elimination` is appended when a community dies.
+    - A claim on an uncontested free hex counts as `peaceful expansion`; two or more communities racing for the same free hex is a `Skirmish`, since no community was attacked but the hex was contested.
+    - Peaceful expansion is also logged per claim as a single line: `• Dawn Walkers claims free hex(5,2)`.
+    - Each combat/raid is its own collapsible row: collapsed it is a one-line summary, expanded it shows the full calculation with `x` and `=` terms on indented lines and blank lines between sections.
+    - `Expand All` / `Collapse All` act on every turn and entry; `Copy Log` writes the whole plain-text log (all turns, every calculation) to the clipboard.
+    - Expansion state is remembered per iteration and turn, the newest turn starts expanded, and the last `40` turns are kept (`Simulation.MAX_STORED_LOG_TURNS`). Bodies are rebuilt only when the turn set changes, so `MAX` stays smooth.
+  - Value display: every money-shaped value is stored **cent-precise (two decimals)** — wealth, growth, strength, and all nine traits — so the number shown is exactly the number used in the maths. Wealth gains, damage, and loot are rounded to two decimals as they are applied, which makes wealth conservation exact to the cent. Logs print each term with thousand separators (e.g. `dealt 15.05 strength x 1.82 devastation = 27.39 damage`), and trailing float noise is trimmed (`0.5` prints as `0.5`, never `0.5000000000000001`).
   - **`Epoch Log`** (right-most tab): Displays each trait's pooled winner mean alongside the epoch's distribution mean and color-coded percentage difference (`green` for `+`, `red` for `-`), plus the log of completed iterations in the current epoch.
 
 ---
@@ -90,6 +98,10 @@ All decisions are self-centered (evaluating own winnability and net economic gai
 ## 7. Controls & Real-Time Speed Settings
 - **Camera & UI Inputs:** Middle/Right-mouse drag or `WASD` to pan; Scroll wheel zooms the map (over UI panels, `SafeSpinBox` disables accidental wheel-editing and forwards wheel scrolling to the enclosing `ScrollContainer`). Press **Right Arrow** to advance 1 turn (hold to fast-forward at a capped rate with the map visible). Press **Left Arrow** to step back 1 turn (hold to rewind at the same capped rate). Both arrows are ignored while typing in a field or while `MAX` is running.
 - **Full-Height Left Communities Panel & Live Trait Editing:** Displays a compact Hovered Hex strip, an expanded compact Communities leaderboard, and a compressed 3-column live trait editor underneath. Selecting any alive community lets you edit all 9 traits in real time while paused or during the circular turn countdown; controls lock automatically during turn execution and active `MAX` batching.
+  - Leaderboard rows show wealth and strength as whole numbers below `1000` and in thousands with 3 decimals above it (`W:942 S:120 [3]`, `W:2.543K S:1.235K [34]`). The value is abbreviated only once the rounded value reaches `1000`, so `999.6` reads `1.000K`, never a bare `1000`.
+  - Hovering a row gives one compact line: `<Name>, W:<wealth> (+<growth>/t), S: <strength>, [Owns <n> tiles]` — e.g. `Frost Circle, W:2,543,000.45 (+123.45/t), S: 1,643.12, [Owns 2 tiles]`. Wealth, growth and strength use thousand separators and the two decimals they are stored with; the abbreviated row form is never repeated in the tooltip.
+  - **Growth** appears as a tenth, read-only card beside the 9 editable traits. It shows the wealth the community will gain next turn (owned tile resources × productivity) at full precision, is greyed out, and updates live when Productivity or territory changes; it is never editable.
+  - The 9 editable trait fields display exactly two decimals (step `0.01`, so custom `0.05` values still apply) and the stored trait is the same cent-precise value, so what the editor shows is exactly what the simulation uses.
 - **Bottom-Right Circular Turn Timer:**
   - `Space` or `Pause` button toggles Pause (selecting a speed **never** unpauses).
   - `Next Turn >|` advances 1 turn immediately.

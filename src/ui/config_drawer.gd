@@ -66,7 +66,17 @@ var _custom_list_vbox: VBoxContainer = null
 var _custom_count_note_lbl: Label = null
 var _ui_rng: SimRng = null
 
-var _log_view: RichTextLabel = null
+var _log_scroll: ScrollContainer = null
+var _log_groups_vbox: VBoxContainer = null
+var _log_tab_box: VBoxContainer = null
+var _log_status_lbl: Label = null
+var _log_plain_text: String = ""
+var _log_last_turns: Array = []
+var _log_last_signature: String = ""
+var _log_turn_state: Dictionary = {} # "iter/turn" -> bool
+var _log_entry_state: Dictionary = {} # "iter/turn#index" -> bool
+
+const MAX_LOG_GROUPS_RENDERED: int = 12
 
 var _epoch_box: VBoxContainer = null
 var _epoch_summary_lbl: RichTextLabel = null
@@ -155,19 +165,183 @@ func _scroll_new_epoch_to_custom() -> void:
 		_cfg_scroll.call_deferred("ensure_control_visible", _custom_section_toggle_btn)
 
 
-func update_logs(lines: Array[String]) -> void:
-	if _log_view == null:
+func update_logs(log_turns: Array) -> void:
+	## Rebuilds the collapsible Log tab from the simulation's per-turn log groups.
+	if _log_groups_vbox == null:
 		return
-	_log_view.clear()
-	if lines.is_empty():
-		_log_view.append_text("No events yet.")
+	_log_last_turns = log_turns
+	var signature: String = _log_signature(log_turns)
+	if signature == _log_last_signature:
 		return
-	var start_idx: int = maxi(0, lines.size() - 140)
-	var joined: PackedStringArray = PackedStringArray()
-	for i in range(start_idx, lines.size()):
-		joined.append(lines[i])
-	_log_view.append_text("\n".join(joined))
-	_log_view.scroll_to_line(maxi(0, _log_view.get_line_count() - 1))
+	_log_last_signature = signature
+
+	for child in _log_groups_vbox.get_children():
+		child.queue_free()
+
+	_log_plain_text = _build_log_plain_text(log_turns)
+	if log_turns.is_empty():
+		_log_status_lbl.text = "No events yet."
+		return
+
+	var first_idx: int = maxi(0, log_turns.size() - MAX_LOG_GROUPS_RENDERED)
+	var shown_events: int = 0
+	for i in range(first_idx, log_turns.size()):
+		shown_events += _add_log_group(log_turns[i], i == log_turns.size() - 1)
+	_log_status_lbl.text = "Showing the last %d turn(s) with %d event(s). Click a turn header or a combat to expand it." % [
+		log_turns.size() - first_idx, shown_events
+	]
+	_scroll_log_to_end.call_deferred()
+
+
+func set_all_log_expanded(expanded: bool) -> void:
+	for key in _log_turn_state.keys():
+		_log_turn_state[key] = expanded
+	for key in _log_entry_state.keys():
+		_log_entry_state[key] = expanded
+	_log_last_signature = ""
+	update_logs(_log_last_turns)
+
+
+func _log_signature(log_turns: Array) -> String:
+	if log_turns.is_empty():
+		return "empty"
+	var last_group: Dictionary = log_turns[log_turns.size() - 1]
+	var last_entries: Array = last_group.get("entries", [])
+	return "%d|%d|%d|%d|%s" % [
+		log_turns.size(),
+		int(last_group.get("iteration", -1)),
+		int(last_group.get("turn", -1)),
+		last_entries.size(),
+		String(last_group.get("summary", "")),
+	]
+
+
+func _build_log_plain_text(log_turns: Array) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	for group in log_turns:
+		var g: Dictionary = group
+		parts.append("")
+		parts.append("=== Iter %d • Turn %d ===" % [int(g.get("iteration", 1)), int(g.get("turn", 0))])
+		var summary_text: String = String(g.get("summary", ""))
+		if not summary_text.is_empty():
+			parts.append(summary_text)
+		for entry_item in g.get("entries", []):
+			var entry: SimEvents.LogEntry = entry_item
+			parts.append(entry.summary)
+			if not entry.detail.is_empty():
+				parts.append(entry.detail)
+	return "\n".join(parts)
+
+
+func _scroll_log_to_end() -> void:
+	if _log_scroll != null:
+		_log_scroll.scroll_vertical = int(_log_scroll.get_v_scroll_bar().max_value)
+
+
+func _add_log_group(group: Dictionary, is_newest: bool) -> int:
+	var iter_num: int = int(group.get("iteration", 1))
+	var turn_num: int = int(group.get("turn", 0))
+	var entries: Array = group.get("entries", [])
+	var key: String = "%d/%d" % [iter_num, turn_num]
+	if not _log_turn_state.has(key):
+		_log_turn_state[key] = is_newest
+	var expanded: bool = bool(_log_turn_state[key])
+
+	var event_count: int = entries.size()
+	var turn_summary: String = String(group.get("summary", ""))
+	var base_label: String = "Iter %d • Turn %d" % [iter_num, turn_num]
+	if not turn_summary.is_empty():
+		base_label += "   " + turn_summary
+
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override(
+		"panel", UiThemeHelper.make_panel_style(UiThemeHelper.BG_CARD, UiThemeHelper.BORDER_STONE, 4, 5)
+	)
+	_log_groups_vbox.add_child(panel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 3)
+	panel.add_child(col)
+
+	var header := Button.new()
+	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	header.text = ("▾ " if expanded else "▸ ") + base_label
+	header.add_theme_font_size_override("font_size", 12)
+	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.tooltip_text = "Show or hide every event of this turn."
+	UiThemeHelper.style_button(header, expanded, UiThemeHelper.ACCENT_OCHRE)
+	col.add_child(header)
+
+	var body := VBoxContainer.new()
+	body.add_theme_constant_override("separation", 4)
+	body.visible = expanded
+	col.add_child(body)
+
+	header.pressed.connect(func() -> void:
+		var now_expanded: bool = not bool(_log_turn_state[key])
+		_log_turn_state[key] = now_expanded
+		body.visible = now_expanded
+		header.text = ("▾ " if now_expanded else "▸ ") + base_label
+		UiThemeHelper.style_button(header, now_expanded, UiThemeHelper.ACCENT_OCHRE)
+	)
+
+	for idx in range(entries.size()):
+		_add_log_entry_row(body, entries[idx], key, idx)
+	return event_count
+
+
+func _add_log_entry_row(parent: VBoxContainer, entry: SimEvents.LogEntry, turn_key: String, idx: int) -> void:
+	if entry.detail.is_empty():
+		var only_lbl := Label.new()
+		only_lbl.text = "• " + entry.summary
+		only_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		only_lbl.add_theme_font_size_override("font_size", 11)
+		only_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_PRIMARY)
+		parent.add_child(only_lbl)
+		return
+
+	var key: String = "%s#%d" % [turn_key, idx]
+	if not _log_entry_state.has(key):
+		_log_entry_state[key] = true
+	var expanded: bool = bool(_log_entry_state[key])
+
+	var row := Button.new()
+	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	row.text = ("▾ " if expanded else "▸ ") + entry.summary
+	row.add_theme_font_size_override("font_size", 11)
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.tooltip_text = entry.summary + "\n(click to show or hide the calculation)"
+	UiThemeHelper.style_button(row, false, UiThemeHelper.ACCENT_OCHRE)
+	parent.add_child(row)
+
+	var detail_box := VBoxContainer.new()
+	detail_box.add_theme_constant_override("separation", 0)
+	detail_box.visible = expanded
+	parent.add_child(detail_box)
+
+	for line in entry.detail.split("\n"):
+		var line_lbl := Label.new()
+		line_lbl.text = line
+		line_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		line_lbl.add_theme_font_size_override("font_size", 10)
+		var blank: bool = line.strip_edges().is_empty()
+		var is_heading: bool = (not blank) and (not line.begins_with(" "))
+		var colour: Color = UiThemeHelper.TEXT_MUTED
+		var is_calc_line: bool = line.begins_with("  ") and line.contains("=")
+		if is_heading:
+			colour = UiThemeHelper.ACCENT_OCHRE
+		elif is_calc_line:
+			colour = UiThemeHelper.TEXT_PRIMARY
+		line_lbl.add_theme_color_override("font_color", colour)
+		detail_box.add_child(line_lbl)
+
+	row.pressed.connect(func() -> void:
+		var now_expanded: bool = not bool(_log_entry_state[key])
+		_log_entry_state[key] = now_expanded
+		detail_box.visible = now_expanded
+		row.text = ("▾ " if now_expanded else "▸ ") + entry.summary
+	)
 
 
 func update_epoch_stats(sim: Simulation, force: bool = false) -> void:
@@ -384,15 +558,59 @@ func _build_ui() -> void:
 	_build_generate_section(cfg_vbox)
 
 	# --- Tab 1 (Middle): Log ---
-	_log_view = RichTextLabel.new()
-	_log_view.bbcode_enabled = false
-	_log_view.scroll_following = true
-	_log_view.selection_enabled = true
-	_log_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_log_view.custom_minimum_size = Vector2(280.0, 180.0)
-	_log_view.add_theme_font_size_override("normal_font_size", 12)
-	_log_view.add_theme_color_override("default_color", UiThemeHelper.TEXT_PRIMARY)
-	_body_container.add_child(_log_view)
+	var log_box := VBoxContainer.new()
+	log_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	log_box.add_theme_constant_override("separation", 5)
+	_body_container.add_child(log_box)
+	_log_tab_box = log_box
+
+	var log_bar := HBoxContainer.new()
+	log_bar.add_theme_constant_override("separation", 5)
+	log_box.add_child(log_bar)
+
+	var expand_all_btn := Button.new()
+	expand_all_btn.text = "Expand All"
+	expand_all_btn.tooltip_text = "Expand every turn and every combat in the log."
+	expand_all_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiThemeHelper.style_button(expand_all_btn, false)
+	expand_all_btn.pressed.connect(func() -> void: set_all_log_expanded(true))
+	log_bar.add_child(expand_all_btn)
+
+	var collapse_all_btn := Button.new()
+	collapse_all_btn.text = "Collapse All"
+	collapse_all_btn.tooltip_text = "Collapse every turn and every combat in the log."
+	collapse_all_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiThemeHelper.style_button(collapse_all_btn, false)
+	collapse_all_btn.pressed.connect(func() -> void: set_all_log_expanded(false))
+	log_bar.add_child(collapse_all_btn)
+
+	var copy_log_btn := Button.new()
+	copy_log_btn.text = "Copy Log"
+	copy_log_btn.tooltip_text = "Copy the full plain-text log (all turns and calculations) to the clipboard."
+	UiThemeHelper.style_button(copy_log_btn, false)
+	copy_log_btn.pressed.connect(func() -> void:
+		if not _log_plain_text.is_empty():
+			DisplayServer.clipboard_set(_log_plain_text)
+	)
+	log_bar.add_child(copy_log_btn)
+
+	_log_status_lbl = Label.new()
+	_log_status_lbl.text = "No events yet."
+	_log_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_log_status_lbl.add_theme_font_size_override("font_size", 11)
+	_log_status_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
+	log_box.add_child(_log_status_lbl)
+
+	_log_scroll = ScrollContainer.new()
+	_log_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log_scroll.custom_minimum_size = Vector2(280.0, 180.0)
+	_log_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	log_box.add_child(_log_scroll)
+
+	_log_groups_vbox = VBoxContainer.new()
+	_log_groups_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_log_groups_vbox.add_theme_constant_override("separation", 3)
+	_log_scroll.add_child(_log_groups_vbox)
 
 	# --- Tab 2 (Right-most): Epoch Log ---
 	_epoch_box = VBoxContainer.new()
@@ -1083,7 +1301,7 @@ func _switch_tab(tab_idx: int) -> void:
 		_body_container.visible = true
 		_collapse_btn.text = "–"
 	_cfg_scroll.visible = (tab_idx == TabIndex.NEW_EPOCH)
-	_log_view.visible = (tab_idx == TabIndex.LOG)
+	_log_tab_box.visible = (tab_idx == TabIndex.LOG)
 	_epoch_box.visible = (tab_idx == TabIndex.EPOCH_LOG)
 	UiThemeHelper.style_button(_tab_new_epoch_btn, tab_idx == TabIndex.NEW_EPOCH)
 	UiThemeHelper.style_button(_tab_log_btn, tab_idx == TabIndex.LOG)
