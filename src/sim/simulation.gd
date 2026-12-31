@@ -127,7 +127,7 @@ func _start_iteration(iter_num: int, is_fresh_epoch: bool = false) -> void:
 	_current_iter_log_count = 0
 	_begin_log_turn_group()
 	var custom_active: int = mini(config.custom_communities.size(), spawned_community_count)
-	var prefix: String = "[New Epoch • Iter 1]" if is_fresh_epoch else ("[Iter %d]" % current_iteration)
+	var prefix: String = "[New Epoch | Iter 1]" if is_fresh_epoch else ("[Iter %d]" % current_iteration)
 	var init_msg: String = "%s World generated (seed %d): %d hexes (%d passable), %d communities spawned" % [
 		prefix,
 		config.world_seed,
@@ -636,7 +636,7 @@ func step_turn() -> SimEvents.TurnReport:
 			var def_combat_dmg_log: float = CommunityData.snap_value(def_str * def_combat_mult_log)
 			var def_own_dmg: float = float(b_rep.raw_damage_by_community.get(b_rep.original_owner_id, 0.0))
 
-			headline = "Combat at hex (%d,%d) [%s, res %d] — %d attacker(s) vs %s" % [
+			headline = "Combat at hex (%d,%d) [%s, res %d] - %d attacker(s) vs %s" % [
 				tile.col, tile.row, tile.terrain_name(), tile.resource, attacker_count, def_comm.community_name
 			]
 			lines.append(headline)
@@ -792,10 +792,10 @@ func step_turn() -> SimEvents.TurnReport:
 			elif b_rep.winner_id != -1:
 				lines.append("  Winner: %s takes the hex" % communities[b_rep.winner_id].community_name)
 			else:
-				lines.append("  Winner: none — defender and every attacker fell; the hex reverts to unowned")
+				lines.append("  Winner: none - defender and every attacker fell; the hex reverts to unowned")
 		else:
 			# Contested unowned hex
-			headline = "Skirmish at free hex (%d,%d) [%s, res %d] — %d attacker(s), no owner" % [
+			headline = "Skirmish at free hex (%d,%d) [%s, res %d] - %d attacker(s), no owner" % [
 				tile.col, tile.row, tile.terrain_name(), tile.resource, attacker_count
 			]
 			lines.append(headline)
@@ -862,10 +862,10 @@ func step_turn() -> SimEvents.TurnReport:
 			if b_rep.winner_id != -1:
 				lines.append("  Winner: %s claims the free hex (highest surviving strength)" % communities[b_rep.winner_id].community_name)
 			else:
-				lines.append("  Winner: none — no attacker survived; the hex stays unowned")
+				lines.append("  Winner: none - no attacker survived; the hex stays unowned")
 		b_rep.summary = headline
 		b_rep.detail = "\n".join(lines)
-		tile.last_event_summary = "[Iter %d • T%d] %s" % [current_iteration, current_turn, headline]
+		tile.last_event_summary = "[Iter %d | T%d] %s" % [current_iteration, current_turn, headline]
 		_log_entry(report, "combat", headline, b_rep.detail)
 
 	for r_rep_item in report.raids:
@@ -1085,7 +1085,7 @@ func _record_iteration_completion(winners: Array[CommunityData], reason: String,
 
 	if not winners.is_empty():
 		for w in winners:
-			var disp_name: String = ("★ " + w.community_name) if w.is_custom else w.community_name
+			var disp_name: String = ("* " + w.community_name) if w.is_custom else w.community_name
 			summary.winner_names.append(disp_name)
 			if w.is_custom and w.custom_uid != -1 and epoch_custom_win_counts.has(w.custom_uid):
 				epoch_custom_win_counts[w.custom_uid] = int(epoch_custom_win_counts[w.custom_uid]) + 1
@@ -1101,7 +1101,7 @@ func _record_iteration_completion(winners: Array[CommunityData], reason: String,
 	iteration_history.append(summary)
 
 	var win_list_str: String = ", ".join(summary.winner_names) if not summary.winner_names.is_empty() else "None"
-	var done_msg: String = "Iteration %d complete — %s at turn %d: %d winner(s): %s" % [
+	var done_msg: String = "Iteration %d complete - %s at turn %d: %d winner(s): %s" % [
 		summary.iteration_number,
 		summary.end_reason,
 		summary.end_turn,
@@ -1380,7 +1380,7 @@ func _set_current_log_turn_summary(summary: String) -> void:
 
 
 func _format_turn_log_summary(report: SimEvents.TurnReport) -> String:
-	## "3xClaims, 1xAttacks, 1xRaids, 3xRests" — zero categories are omitted.
+	## "3xClaims, 1xAttacks, 1xRaids, 3xRests" - zero categories are omitted.
 	## Counts are per acting community, so 4 attackers on one hex read as 4xAttacks.
 	var parts: PackedStringArray = PackedStringArray()
 	if report.expansion_count > 0:
@@ -1416,7 +1416,7 @@ func _log_entry(report: SimEvents.TurnReport, kind: String, summary: String, det
 		if not detail.is_empty():
 			report.log_lines.append(detail)
 	_current_log_turn_entries().append(entry)
-	_push_log("[Iter %d • T%d] %s" % [current_iteration, current_turn, summary])
+	_push_log("[Iter %d | T%d] %s" % [current_iteration, current_turn, summary])
 	if not detail.is_empty():
 		_push_log(detail)
 

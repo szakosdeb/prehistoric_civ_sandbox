@@ -221,7 +221,7 @@ func _build_center_max_speed_overlay(root: Control) -> void:
 	vb.add_theme_constant_override("separation", 8)
 	_max_speed_overlay.add_child(vb)
 
-	var title_lbl: Label = UiThemeHelper.make_section_label("MAX SPEED — MAP HIDDEN UNTIL PAUSED", 15)
+	var title_lbl: Label = UiThemeHelper.make_section_label("MAX SPEED - MAP HIDDEN UNTIL PAUSED", 15)
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vb.add_child(title_lbl)
 
@@ -232,7 +232,7 @@ func _build_center_max_speed_overlay(root: Control) -> void:
 	vb.add_child(_max_speed_info_lbl)
 
 	var hint_lbl := Label.new()
-	hint_lbl.text = "Press SPACE or click Pause (or select Speed 1–4) to reveal the map."
+	hint_lbl.text = "Press SPACE or click Pause (or select Speed 1-4) to reveal the map."
 	hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint_lbl.add_theme_font_size_override("font_size", 11)
 	hint_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
@@ -456,7 +456,7 @@ func _update_max_overlay_text() -> void:
 	if _max_speed_info_lbl == null or simulation == null or not _max_speed_overlay.visible:
 		return
 	var rate_val: int = int(round(turn_timer.measured_turns_per_sec)) if turn_timer != null else 0
-	_max_speed_info_lbl.text = "Iteration #%d (Turn %d)   •   Completed Iterations: %d   •   ~%d turns/sec" % [
+	_max_speed_info_lbl.text = "Iteration #%d (Turn %d)   |   Completed Iterations: %d   |   ~%d turns/sec" % [
 		simulation.current_iteration,
 		simulation.current_turn,
 		simulation.iteration_history.size(),
@@ -525,8 +525,8 @@ func _update_tile_info(tile_id: int) -> void:
 	var owner_str: String = "Unowned"
 	if t.owner_id != -1 and t.owner_id < simulation.communities.size():
 		owner_str = simulation.communities[t.owner_id].community_name
-	var res_part: String = (" • Res %d" % t.resource) if t.is_passable() else " • Impassable"
-	var text_out: String = "Hex (%d, %d) — %s%s | Owner: %s" % [
+	var res_part: String = (" | Res %d" % t.resource) if t.is_passable() else " | Impassable"
+	var text_out: String = "Hex (%d, %d) - %s%s | Owner: %s" % [
 		t.col, t.row, t.terrain_name(), res_part, owner_str
 	]
 	if not t.last_event_summary.is_empty():
@@ -571,8 +571,9 @@ func _rebuild_community_leaderboard() -> void:
 			]
 			if comm.alive else ("DEAD (T%d)" % comm.eliminated_on_turn)
 		)
-		var prefix_mark: String = "■ ★ " if comm.is_custom else "■ "
-		var full_line: String = "%s%s — %s" % [prefix_mark, comm.community_name, status_str]
+		var prefix_mark: String = "* " if comm.is_custom else ""
+		var full_line: String = "%s%s - %s" % [prefix_mark, comm.community_name, status_str]
+		row_btn.icon = UiThemeHelper.make_swatch_icon(comm.color, 10)
 		row_btn.text = full_line
 		if comm.alive:
 			row_btn.tooltip_text = "%s, W:%s (+%s/t), S: %s, [Owns %d tiles]" % [
@@ -613,7 +614,7 @@ func _update_selected_community_summary_and_trace() -> void:
 	var comm: CommunityData = simulation.communities[selected_community_id]
 	var state_tag: String = "ALIVE" if comm.alive else ("ELIMINATED (T%d)" % comm.eliminated_on_turn)
 	var custom_tag: String = " [Custom]" if comm.is_custom else ""
-	_community_summary_lbl.text = "%s%s (#%d) — %s\nW: %s | Growth: %s/t | Str: %s | Hexes: %d | Act: %s" % [
+	_community_summary_lbl.text = "%s%s (#%d) - %s\nW: %s | Growth: %s/t | Str: %s | Hexes: %d | Act: %s" % [
 		comm.community_name,
 		custom_tag,
 		comm.id,

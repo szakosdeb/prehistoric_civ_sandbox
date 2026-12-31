@@ -115,7 +115,7 @@ func sync_peaceful_spin(turns_val: int) -> void:
 func update_world_summary(sim: Simulation) -> void:
 	if _world_summary_lbl == null or sim == null or sim.grid == null:
 		return
-	var msg: String = "Active: Iter %d • %d hexes (%d passable) • %d/%d alive" % [
+	var msg: String = "Active: Iter %d | %d hexes (%d passable) | %d/%d alive" % [
 		sim.current_iteration,
 		sim.grid.total_hexes,
 		sim.passable_tile_count,
@@ -225,7 +225,7 @@ func _build_log_plain_text(log_turns: Array) -> String:
 	for group in log_turns:
 		var g: Dictionary = group
 		parts.append("")
-		parts.append("=== Iter %d • Turn %d ===" % [int(g.get("iteration", 1)), int(g.get("turn", 0))])
+		parts.append("=== Iter %d | Turn %d ===" % [int(g.get("iteration", 1)), int(g.get("turn", 0))])
 		var summary_text: String = String(g.get("summary", ""))
 		if not summary_text.is_empty():
 			parts.append(summary_text)
@@ -276,7 +276,7 @@ func _add_log_group(group: Dictionary, is_newest: bool) -> int:
 
 	var event_count: int = entries.size()
 	var turn_summary: String = String(group.get("summary", ""))
-	var base_label: String = "Iter %d • Turn %d" % [iter_num, turn_num]
+	var base_label: String = "Iter %d | Turn %d" % [iter_num, turn_num]
 	if not turn_summary.is_empty():
 		base_label += "   " + turn_summary
 
@@ -292,7 +292,7 @@ func _add_log_group(group: Dictionary, is_newest: bool) -> int:
 
 	var header := Button.new()
 	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	header.text = ("▾ " if expanded else "▸ ") + base_label
+	header.text = ("v " if expanded else "> ") + base_label
 	header.add_theme_font_size_override("font_size", 12)
 	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.tooltip_text = "Show or hide every event of this turn."
@@ -308,7 +308,7 @@ func _add_log_group(group: Dictionary, is_newest: bool) -> int:
 		var now_expanded: bool = not bool(_log_turn_state[key])
 		_log_turn_state[key] = now_expanded
 		body.visible = now_expanded
-		header.text = ("▾ " if now_expanded else "▸ ") + base_label
+		header.text = ("v " if now_expanded else "> ") + base_label
 		UiThemeHelper.style_button(header, now_expanded, UiThemeHelper.ACCENT_OCHRE)
 	)
 
@@ -320,7 +320,7 @@ func _add_log_group(group: Dictionary, is_newest: bool) -> int:
 func _add_log_entry_row(parent: VBoxContainer, entry: SimEvents.LogEntry, turn_key: String, idx: int) -> void:
 	if entry.detail.is_empty():
 		var only_lbl := Label.new()
-		only_lbl.text = "• " + entry.summary
+		only_lbl.text = "- " + entry.summary
 		only_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		only_lbl.add_theme_font_size_override("font_size", 11)
 		only_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_PRIMARY)
@@ -334,7 +334,7 @@ func _add_log_entry_row(parent: VBoxContainer, entry: SimEvents.LogEntry, turn_k
 
 	var row := Button.new()
 	row.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	row.text = ("▾ " if expanded else "▸ ") + entry.summary
+	row.text = ("v " if expanded else "> ") + entry.summary
 	row.add_theme_font_size_override("font_size", 11)
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -367,7 +367,7 @@ func _add_log_entry_row(parent: VBoxContainer, entry: SimEvents.LogEntry, turn_k
 		var now_expanded: bool = not bool(_log_entry_state[key])
 		_log_entry_state[key] = now_expanded
 		detail_box.visible = now_expanded
-		row.text = ("▾ " if now_expanded else "▸ ") + entry.summary
+		row.text = ("v " if now_expanded else "> ") + entry.summary
 	)
 
 
@@ -397,7 +397,7 @@ func update_epoch_stats(sim: Simulation, force: bool = false) -> void:
 			"Active Custom Communities in Epoch: %d\n" % active_custom if active_custom > 0 else ""
 		)
 		var waiting_txt: String = (
-			"Current Epoch — Iteration %d in progress.\n" % sim.current_iteration
+			"Current Epoch - Iteration %d in progress.\n" % sim.current_iteration
 			+ custom_line
 			+ "0 iterations completed so far.\n\n"
 			+ "When 1 community remains (or %d peaceful turns pass without expansion or aggression), " % sim.config.peaceful_end_turns
@@ -427,7 +427,7 @@ func update_epoch_stats(sim: Simulation, force: bool = false) -> void:
 		var rec: SimEvents.IterationSummary = sim.iteration_history[idx]
 		var win_names: String = ", ".join(rec.winner_names) if not rec.winner_names.is_empty() else "None"
 		var block_lines: PackedStringArray = PackedStringArray([
-			"Iter #%d — %s (Turn %d)" % [rec.iteration_number, rec.end_reason, rec.end_turn],
+			"Iter #%d - %s (Turn %d)" % [rec.iteration_number, rec.end_reason, rec.end_turn],
 			"Winners (%d): %s" % [rec.winner_count, win_names],
 			_format_trait_means_compact(rec.winner_trait_means) if rec.winner_count > 0 else "No surviving winners.",
 			"----------------------------------------",
@@ -455,7 +455,7 @@ static func _format_custom_win_rates_block(custom_rates: Array) -> String:
 		var pct_str: String = (
 			"%d%%" % int(round(pct)) if is_equal_approx(pct, round(pct)) else "%.1f%%" % pct
 		)
-		lines.append("★ %s: %d/%d, %s" % [c_name, wins, total_iters, pct_str])
+		lines.append("* %s: %d/%d, %s" % [c_name, wins, total_iters, pct_str])
 	return "\n".join(lines)
 
 
@@ -547,7 +547,7 @@ func _build_ui() -> void:
 	header.add_child(_tab_epoch_log_btn)
 
 	_collapse_btn = Button.new()
-	_collapse_btn.text = "–"
+	_collapse_btn.text = "-"
 	_collapse_btn.custom_minimum_size = Vector2(26.0, 26.0)
 	_collapse_btn.tooltip_text = "Collapse / Expand drawer"
 	UiThemeHelper.style_button(_collapse_btn, false)
@@ -819,7 +819,7 @@ func _set_map_section_expanded(expanded: bool) -> void:
 func _update_map_toggle_label() -> void:
 	if _map_section_toggle_btn == null:
 		return
-	var arrow: String = "▾" if _map_section_expanded else "▸"
+	var arrow: String = "v" if _map_section_expanded else ">"
 	_map_section_toggle_btn.text = "%s Map Seed & World Details" % arrow
 
 
@@ -901,7 +901,7 @@ func _set_traits_section_expanded(expanded: bool) -> void:
 func _update_traits_toggle_label() -> void:
 	if _traits_section_toggle_btn == null:
 		return
-	var arrow: String = "▾" if _traits_section_expanded else "▸"
+	var arrow: String = "v" if _traits_section_expanded else ">"
 	_traits_section_toggle_btn.text = "%s Trait Distributions" % arrow
 
 
@@ -1024,7 +1024,7 @@ func _set_custom_section_expanded(expanded: bool) -> void:
 func _update_custom_toggle_label(count: int) -> void:
 	if _custom_section_toggle_btn == null:
 		return
-	var arrow: String = "▾" if _custom_section_expanded else "▸"
+	var arrow: String = "v" if _custom_section_expanded else ">"
 	_custom_section_toggle_btn.text = "%s Custom Communities (%d)" % [arrow, count]
 
 
@@ -1331,7 +1331,7 @@ func _switch_tab(tab_idx: int) -> void:
 	if _is_collapsed:
 		_is_collapsed = false
 		_body_container.visible = true
-		_collapse_btn.text = "–"
+		_collapse_btn.text = "-"
 	_cfg_scroll.visible = (tab_idx == TabIndex.NEW_EPOCH)
 	_log_tab_box.visible = (tab_idx == TabIndex.LOG)
 	_epoch_box.visible = (tab_idx == TabIndex.EPOCH_LOG)
@@ -1345,5 +1345,5 @@ func _switch_tab(tab_idx: int) -> void:
 func _toggle_collapse() -> void:
 	_is_collapsed = not _is_collapsed
 	_body_container.visible = not _is_collapsed
-	_collapse_btn.text = "+" if _is_collapsed else "–"
+	_collapse_btn.text = "+" if _is_collapsed else "-"
 	custom_minimum_size.y = 0.0 if _is_collapsed else 300.0

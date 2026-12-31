@@ -14,6 +14,23 @@ const CHECKBOX_OFF_WHITE: Color = Color(0.92, 0.89, 0.83, 1.0)
 
 static var _checkbox_unchecked_tex: Texture2D = null
 static var _checkbox_checked_tex: Texture2D = null
+static var _swatch_cache: Dictionary = {} # rgba32 int -> ImageTexture
+
+
+static func make_swatch_icon(fill_col: Color, sz: int = 10) -> Texture2D:
+	var key: int = fill_col.to_rgba32() ^ (sz << 1)
+	if _swatch_cache.has(key):
+		return _swatch_cache[key]
+	var img := Image.create(sz, sz, false, Image.FORMAT_RGBA8)
+	var border_col: Color = fill_col.darkened(0.45)
+	border_col.a = fill_col.a
+	for y in range(sz):
+		for x in range(sz):
+			var is_border: bool = (x == 0 or x == sz - 1 or y == 0 or y == sz - 1)
+			img.set_pixel(x, y, border_col if is_border else fill_col)
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	_swatch_cache[key] = tex
+	return tex
 
 
 static func make_panel_style(bg: Color = BG_PANEL, border: Color = BORDER_STONE, radius: int = 6, pad: int = 10) -> StyleBoxFlat:

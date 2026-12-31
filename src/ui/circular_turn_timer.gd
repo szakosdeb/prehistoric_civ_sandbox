@@ -448,8 +448,8 @@ func _refresh_visuals() -> void:
 		"%.1fs / turn" % float(SPEED_DURATIONS[speed_level])
 	)
 	var lvl_tag: String = "MAX" if speed_level == SPEED_MAX else ("Speed %d" % speed_level)
-	_speed_caption.text = ("Paused • Set: %s (%s)" % [lvl_tag, rate_note]) if is_paused else (
-		"Running • %s (%s)" % [lvl_tag, rate_note]
+	_speed_caption.text = ("Paused | Set: %s (%s)" % [lvl_tag, rate_note]) if is_paused else (
+		"Running | %s (%s)" % [lvl_tag, rate_note]
 	)
 	_refresh_prev_turn_button()
 	_sync_ring()
