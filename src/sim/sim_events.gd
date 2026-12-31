@@ -32,8 +32,10 @@ class BattleReport extends RefCounted:
 	# Exact resolution inputs used by the detailed intra-iteration logs
 	var raw_damage_by_community: Dictionary = {}
 	var attacker_strengths: Dictionary = {}
+	var attacker_wealths: Dictionary = {}
 	var attacker_devastations: Dictionary = {}
 	var defender_snapshot_wealth: float = 0.0
+	var defender_devastation: float = 1.0
 	var raw_loot_demand: float = 0.0
 	var loot_scale_factor: float = 1.0
 	var summary: String = ""
@@ -51,6 +53,7 @@ class RaidReport extends RefCounted:
 	var defender_snapshot_strength: float = 0.0
 	var raiding_mobility: float = 0.0
 	var devastation: float = 0.0
+	var defender_devastation: float = 1.0
 	var pillage_effectiveness: float = 0.0
 	var defender_snapshot_wealth: float = 0.0
 	var raw_loot_demand: float = 0.0

@@ -75,6 +75,8 @@ var _log_last_turns: Array = []
 var _log_last_signature: String = ""
 var _log_turn_state: Dictionary = {} # "iter/turn" -> bool
 var _log_entry_state: Dictionary = {} # "iter/turn#index" -> bool
+var _pending_log_scroll_to_end: bool = false
+var _log_scroll_gen: int = 0
 
 const MAX_LOG_GROUPS_RENDERED: int = 12
 
@@ -190,7 +192,9 @@ func update_logs(log_turns: Array) -> void:
 	_log_status_lbl.text = "Showing the last %d turn(s) with %d event(s). Click a turn header or a combat to expand it." % [
 		log_turns.size() - first_idx, shown_events
 	]
-	_scroll_log_to_end.call_deferred()
+	_pending_log_scroll_to_end = true
+	if _log_tab_box != null and _log_tab_box.visible:
+		_schedule_scroll_log_to_end()
 
 
 func set_all_log_expanded(expanded: bool) -> void:
@@ -233,9 +237,32 @@ func _build_log_plain_text(log_turns: Array) -> String:
 	return "\n".join(parts)
 
 
-func _scroll_log_to_end() -> void:
-	if _log_scroll != null:
-		_log_scroll.scroll_vertical = int(_log_scroll.get_v_scroll_bar().max_value)
+func _schedule_scroll_log_to_end() -> void:
+	_log_scroll_gen += 1
+	var my_gen: int = _log_scroll_gen
+	if not is_inside_tree():
+		return
+	await get_tree().process_frame
+	if my_gen != _log_scroll_gen:
+		return
+	_apply_log_scroll_to_end()
+	await get_tree().process_frame
+	if my_gen != _log_scroll_gen:
+		return
+	_apply_log_scroll_to_end()
+	if _log_tab_box != null and _log_tab_box.visible:
+		_pending_log_scroll_to_end = false
+
+
+func _apply_log_scroll_to_end() -> void:
+	if _log_scroll == null:
+		return
+	var vbar: VScrollBar = _log_scroll.get_v_scroll_bar()
+	var target_max: float = maxf(
+		vbar.max_value if vbar != null else 0.0,
+		_log_groups_vbox.size.y if _log_groups_vbox != null else 0.0
+	)
+	_log_scroll.scroll_vertical = int(ceilf(target_max))
 
 
 func _add_log_group(group: Dictionary, is_newest: bool) -> int:
@@ -328,7 +355,7 @@ func _add_log_entry_row(parent: VBoxContainer, entry: SimEvents.LogEntry, turn_k
 		var blank: bool = line.strip_edges().is_empty()
 		var is_heading: bool = (not blank) and (not line.begins_with(" "))
 		var colour: Color = UiThemeHelper.TEXT_MUTED
-		var is_calc_line: bool = line.begins_with("  ") and line.contains("=")
+		var is_calc_line: bool = line.begins_with("  ") and (line.contains("=") or line.begins_with("  Took ") or line.begins_with("  Dealt ") or line.begins_with("  Looted ") or line.begins_with("  Lost "))
 		if is_heading:
 			colour = UiThemeHelper.ACCENT_OCHRE
 		elif is_calc_line:
@@ -605,6 +632,11 @@ func _build_ui() -> void:
 	_log_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_log_scroll.custom_minimum_size = Vector2(280.0, 180.0)
 	_log_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_log_scroll.visible = true
+	_log_scroll.get_v_scroll_bar().changed.connect(func() -> void:
+		if _pending_log_scroll_to_end and _log_tab_box != null and _log_tab_box.visible:
+			_apply_log_scroll_to_end()
+	)
 	log_box.add_child(_log_scroll)
 
 	_log_groups_vbox = VBoxContainer.new()
@@ -1306,6 +1338,8 @@ func _switch_tab(tab_idx: int) -> void:
 	UiThemeHelper.style_button(_tab_new_epoch_btn, tab_idx == TabIndex.NEW_EPOCH)
 	UiThemeHelper.style_button(_tab_log_btn, tab_idx == TabIndex.LOG)
 	UiThemeHelper.style_button(_tab_epoch_log_btn, tab_idx == TabIndex.EPOCH_LOG)
+	if tab_idx == TabIndex.LOG and _pending_log_scroll_to_end:
+		_schedule_scroll_log_to_end()
 
 
 func _toggle_collapse() -> void:

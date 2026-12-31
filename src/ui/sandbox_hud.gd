@@ -38,7 +38,6 @@ var _community_list_vbox: VBoxContainer = null
 var _community_summary_lbl: Label = null
 var _trait_edit_status_lbl: Label = null
 var _trait_spins: Dictionary = {} # trait_key -> SpinBox
-var _growth_value_lbl: Label = null
 var _community_trace_lbl: RichTextLabel = null
 
 # Right panels
@@ -379,40 +378,6 @@ func _build_left_inspector_panel(root: Control) -> void:
 		cell.add_child(sb)
 		_trait_spins[t_key] = sb
 
-	# Read-only Growth card sits with the editable traits so it can be compared at a glance.
-	var growth_cell := VBoxContainer.new()
-	growth_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	growth_cell.add_theme_constant_override("separation", 0)
-	grid.add_child(growth_cell)
-
-	var growth_tip: String = (
-		"Growth (read-only)\nWealth gained next turn = owned tile resources x productivity.\n"
-		+ "It is shown here for comparison and cannot be edited."
-	)
-	var growth_cap := Label.new()
-	growth_cap.text = "Growth"
-	growth_cap.tooltip_text = growth_tip
-	growth_cap.mouse_filter = Control.MOUSE_FILTER_STOP
-	growth_cap.add_theme_font_size_override("font_size", 10)
-	growth_cap.add_theme_color_override("font_color", UiThemeHelper.ACCENT_OCHRE)
-	growth_cell.add_child(growth_cap)
-
-	var growth_frame := PanelContainer.new()
-	growth_frame.add_theme_stylebox_override(
-		"panel", UiThemeHelper.make_panel_style(UiThemeHelper.BG_CARD, UiThemeHelper.BORDER_STONE, 3, 3)
-	)
-	growth_frame.tooltip_text = growth_tip
-	growth_frame.custom_minimum_size = Vector2(0.0, 24.0)
-	growth_cell.add_child(growth_frame)
-
-	_growth_value_lbl = Label.new()
-	_growth_value_lbl.text = "0"
-	_growth_value_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_growth_value_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_growth_value_lbl.add_theme_font_size_override("font_size", 11)
-	_growth_value_lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
-	growth_frame.add_child(_growth_value_lbl)
-
 	vb.add_child(UiThemeHelper.make_section_label("Last Decision Trace", 11))
 	_community_trace_lbl = RichTextLabel.new()
 	_community_trace_lbl.bbcode_enabled = false
@@ -512,26 +477,13 @@ func _on_live_trait_edited(trait_key: String, new_val: float) -> void:
 	comm.strength = CommunityData.snap_value(comm.wealth * (maxf(0.0, comm.militarism) * 0.01))
 
 	_update_selected_community_summary_and_trace()
-	_refresh_growth_readout()
 	_rebuild_community_leaderboard()
-
-
-func _refresh_growth_readout() -> void:
-	## Growth is derived (resources x productivity), so it is displayed but never editable.
-	if _growth_value_lbl == null:
-		return
-	if simulation == null or selected_community_id < 0 or selected_community_id >= simulation.communities.size():
-		_growth_value_lbl.text = "—"
-		return
-	var comm: CommunityData = simulation.communities[selected_community_id]
-	_growth_value_lbl.text = CommunityData.format_value_full(comm.wealth_growth)
 
 
 func _sync_trait_spins_from_selected_community() -> void:
 	_dirty_live_trait_keys.clear()
 	if simulation == null or selected_community_id < 0 or selected_community_id >= simulation.communities.size():
 		_refresh_trait_spins_editable_state()
-		_refresh_growth_readout()
 		return
 	var comm: CommunityData = simulation.communities[selected_community_id]
 	for t_key in _trait_spins.keys():
@@ -539,7 +491,6 @@ func _sync_trait_spins_from_selected_community() -> void:
 		# Display exactly two decimals (the stored trait keeps full precision until the player edits it).
 		sb.set_value_no_signal(snappedf(float(comm.get(t_key)), 0.01))
 	_refresh_trait_spins_editable_state()
-	_refresh_growth_readout()
 
 
 func _refresh_trait_spins_editable_state() -> void:
@@ -669,7 +620,7 @@ func _update_selected_community_summary_and_trace() -> void:
 		state_tag,
 		CommunityData.format_wealth_readout(comm.wealth),
 		CommunityData.format_value_full(comm.wealth_growth),
-		CommunityData.format_wealth_readout(comm.strength),
+		CommunityData.format_value_full(comm.strength),
 		comm.owned_tile_ids.size(),
 		comm.last_action_type,
 	]

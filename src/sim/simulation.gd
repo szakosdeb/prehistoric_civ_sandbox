@@ -421,9 +421,11 @@ func step_turn() -> SimEvents.TurnReport:
 		for aid_var in attackers:
 			var aid_i: int = int(aid_var)
 			b_rep.attacker_strengths[aid_i] = communities[aid_i].snapshot_strength
+			b_rep.attacker_wealths[aid_i] = communities[aid_i].snapshot_wealth
 			b_rep.attacker_devastations[aid_i] = maxf(0.0, communities[aid_i].devastation)
 		if orig_owner != -1:
 			b_rep.defender_snapshot_wealth = communities[orig_owner].snapshot_wealth
+			b_rep.defender_devastation = maxf(0.0, communities[orig_owner].devastation)
 			b_rep.raw_damage_by_community[orig_owner] = 0.0
 		# Snapshot each participant's wealth before damage is accumulated, so logging stays exact.
 		for aid_var in attackers:
@@ -431,30 +433,40 @@ func step_turn() -> SimEvents.TurnReport:
 			b_rep.raw_damage_by_community[aid_pre] = communities[aid_pre].snapshot_wealth
 
 		var def_strength: float = communities[orig_owner].snapshot_strength if orig_owner != -1 else 0.0
+		var def_combat_mult: float = minf(1.0, maxf(0.0, communities[orig_owner].devastation)) if orig_owner != -1 else 1.0
+		var def_combat_dmg: float = CommunityData.snap_value(def_strength * def_combat_mult) if orig_owner != -1 else 0.0
 		if orig_owner != -1:
 			battle_dmg[orig_owner] = 0.0
 		for aid in attackers:
 			battle_dmg[int(aid)] = 0.0
 
-		# Defender <-> Attacker damage (attacker deals strength * devastation on defender's soil; defender deals base strength).
+		# Defender <-> Attacker damage (attacker deals strength * devastation on defender's soil;
+		# defender deals base strength, or strength * devastation if devastation < 1).
 		if orig_owner != -1:
 			var def_taken: float = 0.0
 			for aid_var in attackers:
 				var aid: int = int(aid_var)
 				var att: CommunityData = communities[aid]
 				def_taken += CommunityData.snap_value(att.snapshot_strength * maxf(0.0, att.devastation))
-				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + def_strength)
+				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + def_combat_dmg)
 			battle_dmg[orig_owner] = CommunityData.snap_value(def_taken)
 
-		# Competing attackers clashing in the field deal base strength (no devastation) to each other.
+		# Competing attackers clashing in the field deal base strength (no devastation bonus,
+		# but devastation < 1 still reduces damage dealt to everyone they combat with).
 		if attackers.size() > 1:
-			var sum_att_strength: float = 0.0
-			for aid_var in attackers:
-				sum_att_strength += communities[int(aid_var)].snapshot_strength
+			var sum_att_field_dmg: float = 0.0
+			var att_field_dmg_map: Dictionary = {}
 			for aid_var in attackers:
 				var aid: int = int(aid_var)
-				var other_strength: float = sum_att_strength - communities[aid].snapshot_strength
-				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + other_strength)
+				var att: CommunityData = communities[aid]
+				var field_mult: float = minf(1.0, maxf(0.0, att.devastation))
+				var field_dmg: float = CommunityData.snap_value(att.snapshot_strength * field_mult)
+				att_field_dmg_map[aid] = field_dmg
+				sum_att_field_dmg += field_dmg
+			for aid_var in attackers:
+				var aid: int = int(aid_var)
+				var other_dmg: float = maxf(0.0, sum_att_field_dmg - float(att_field_dmg_map[aid]))
+				battle_dmg[aid] = CommunityData.snap_value(maxf(0.0, float(battle_dmg.get(aid, 0.0))) + other_dmg)
 
 		b_rep.damage_by_community = battle_dmg
 		for pid in battle_dmg.keys():
@@ -529,7 +541,8 @@ func step_turn() -> SimEvents.TurnReport:
 		var att: CommunityData = communities[r_act.actor_id]
 		var def_comm: CommunityData = communities[r_act.target_community_id]
 
-		var att_dmg: float = CommunityData.snap_value(def_comm.snapshot_strength * (1.0 - clampf(att.raiding_mobility, 0.0, 1.0)))
+		var def_dev_mult: float = minf(1.0, maxf(0.0, def_comm.devastation))
+		var att_dmg: float = CommunityData.snap_value(def_comm.snapshot_strength * def_dev_mult * (1.0 - clampf(att.raiding_mobility, 0.0, 1.0)))
 		var def_dmg: float = CommunityData.snap_value(att.snapshot_strength * maxf(0.0, att.devastation))
 		var raw_raid_loot: float = CommunityData.snap_value(att.snapshot_strength * clampf(att.pillage_effectiveness, 0.0, 1.0))
 
@@ -545,6 +558,7 @@ func step_turn() -> SimEvents.TurnReport:
 		r_rep.defender_snapshot_strength = def_comm.snapshot_strength
 		r_rep.raiding_mobility = maxf(0.0, att.raiding_mobility)
 		r_rep.devastation = maxf(0.0, att.devastation)
+		r_rep.defender_devastation = maxf(0.0, def_comm.devastation)
 		r_rep.pillage_effectiveness = clampf(att.pillage_effectiveness, 0.0, 1.0)
 		r_rep.defender_snapshot_wealth = def_comm.snapshot_wealth
 		r_rep.raw_loot_demand = raw_raid_loot
@@ -616,36 +630,128 @@ func step_turn() -> SimEvents.TurnReport:
 		if b_rep.original_owner_id != -1:
 			# Attack on an owned hex
 			var def_comm: CommunityData = communities[b_rep.original_owner_id]
+			var def_str: float = def_comm.snapshot_strength
+			var def_dev: float = maxf(0.0, b_rep.defender_devastation)
+			var def_combat_mult_log: float = minf(1.0, def_dev)
+			var def_combat_dmg_log: float = CommunityData.snap_value(def_str * def_combat_mult_log)
 			var def_own_dmg: float = float(b_rep.raw_damage_by_community.get(b_rep.original_owner_id, 0.0))
+
 			headline = "Combat at hex (%d,%d) [%s, res %d] — %d attacker(s) vs %s" % [
 				tile.col, tile.row, tile.terrain_name(), tile.resource, attacker_count, def_comm.community_name
 			]
 			lines.append(headline)
 			lines.append("")
+
+			# Build Defender's incoming damage breakdown (from every attacker, full devastation)
+			var def_dmg_sources: PackedStringArray = PackedStringArray()
+			for aid in b_rep.attacker_ids:
+				var a_comm: CommunityData = communities[aid]
+				var a_str: float = float(b_rep.attacker_strengths.get(aid, a_comm.snapshot_strength))
+				var a_dev: float = float(b_rep.attacker_devastations.get(aid, 0.0))
+				def_dmg_sources.append("%s*%s from %s" % [
+					CommunityData.format_value_full(a_str),
+					CommunityData.format_value_full(a_dev),
+					a_comm.community_name,
+				])
+			var def_dealt_str: String = (
+				"%s*%s" % [CommunityData.format_value_full(def_str), CommunityData.format_value_full(def_combat_mult_log)]
+				if def_combat_mult_log < 1.0
+				else CommunityData.format_value_full(def_str)
+			)
+
 			lines.append("Defender %s" % def_comm.community_name)
-			lines.append("  wealth   %s" % CommunityData.format_value_full(b_rep.defender_snapshot_wealth))
-			lines.append("  strength %s" % CommunityData.format_value_full(def_comm.snapshot_strength))
+			lines.append("  wealth: %s" % CommunityData.format_value_full(b_rep.defender_snapshot_wealth))
+			lines.append("  strength: %s" % CommunityData.format_value_full(def_str))
+			lines.append("  devastation: %s" % CommunityData.format_value_full(def_dev))
+			lines.append("  Took %s damage (%s)" % [
+				CommunityData.format_value_full(def_own_dmg),
+				" + ".join(def_dmg_sources),
+			])
+			lines.append("  Dealt %s to each attacker (%s)" % [
+				CommunityData.format_value_full(def_combat_dmg_log),
+				def_dealt_str,
+			])
+			if b_rep.winner_id != -1 and b_rep.winner_id != b_rep.original_owner_id:
+				lines.append("  Lost %s loot to %s" % [
+					CommunityData.format_value_full(b_rep.loot_transferred),
+					communities[b_rep.winner_id].community_name,
+				])
 			lines.append("")
-			var att_sum_dealt: float = 0.0
+
+			# Build each Attacker's block with stats, damage taken by source, damage dealt, and loot taken
 			for aid in b_rep.attacker_ids:
 				var att_comm: CommunityData = communities[aid]
+				var att_w: float = float(b_rep.attacker_wealths.get(aid, att_comm.snapshot_wealth))
 				var att_str: float = float(b_rep.attacker_strengths.get(aid, att_comm.snapshot_strength))
-				var dev: float = float(b_rep.attacker_devastations.get(aid, 0.0))
-				var dealt: float = att_str * dev
+				var att_dev: float = float(b_rep.attacker_devastations.get(aid, 0.0))
 				var taken: float = float(b_rep.raw_damage_by_community.get(aid, 0.0))
-				att_sum_dealt += dealt
-				lines.append("Attacker %s" % att_comm.community_name)
-				lines.append("  dealt  %s strength x %s devastation = %s damage" % [
+
+				var took_sources: PackedStringArray = PackedStringArray()
+				took_sources.append("%s from %s" % [def_dealt_str, def_comm.community_name])
+				for other_id in b_rep.attacker_ids:
+					if other_id == aid:
+						continue
+					var o_comm: CommunityData = communities[other_id]
+					var o_str: float = float(b_rep.attacker_strengths.get(other_id, o_comm.snapshot_strength))
+					var o_dev: float = float(b_rep.attacker_devastations.get(other_id, 0.0))
+					var o_mult: float = minf(1.0, maxf(0.0, o_dev))
+					var o_expr: String = (
+						"%s*%s from %s" % [
+							CommunityData.format_value_full(o_str),
+							CommunityData.format_value_full(o_mult),
+							o_comm.community_name,
+						]
+						if o_mult < 1.0
+						else "%s from %s" % [CommunityData.format_value_full(o_str), o_comm.community_name]
+					)
+					took_sources.append(o_expr)
+
+				var dealt_vs_def: float = CommunityData.snap_value(att_str * maxf(0.0, att_dev))
+				var dealt_parts: PackedStringArray = PackedStringArray()
+				dealt_parts.append("%s to %s (%s*%s)" % [
+					CommunityData.format_value_full(dealt_vs_def),
+					def_comm.community_name,
 					CommunityData.format_value_full(att_str),
-					CommunityData.format_value_full(dev),
-					CommunityData.format_value_full(dealt)
+					CommunityData.format_value_full(att_dev),
 				])
-				lines.append("  took   %s damage = defender %s + rival attackers %s (no reduction in combat)" % [
+				if b_rep.attacker_ids.size() > 1:
+					var att_field_mult: float = minf(1.0, maxf(0.0, att_dev))
+					var att_field_dmg: float = CommunityData.snap_value(att_str * att_field_mult)
+					var att_field_expr: String = (
+						"%s*%s" % [CommunityData.format_value_full(att_str), CommunityData.format_value_full(att_field_mult)]
+						if att_field_mult < 1.0
+						else CommunityData.format_value_full(att_str)
+					)
+					for other_id in b_rep.attacker_ids:
+						if other_id == aid:
+							continue
+						dealt_parts.append("%s to %s (%s)" % [
+							CommunityData.format_value_full(att_field_dmg),
+							communities[other_id].community_name,
+							att_field_expr,
+						])
+
+				lines.append("Attacker %s" % att_comm.community_name)
+				lines.append("  wealth: %s" % CommunityData.format_value_full(att_w))
+				lines.append("  strength: %s" % CommunityData.format_value_full(att_str))
+				lines.append("  devastation: %s" % CommunityData.format_value_full(att_dev))
+				lines.append("  Took %s damage (%s)" % [
 					CommunityData.format_value_full(taken),
-					CommunityData.format_value_full(def_comm.snapshot_strength),
-					CommunityData.format_value_full(maxf(0.0, taken - def_comm.snapshot_strength))
+					" + ".join(took_sources),
 				])
+				lines.append("  Dealt %s" % ", ".join(dealt_parts))
+				if b_rep.winner_id == aid:
+					var loot_note: String = "  Looted %s (%s*%s pillage, capped at %s)" % [
+						CommunityData.format_value_full(b_rep.loot_transferred),
+						CommunityData.format_value_full(att_str),
+						CommunityData.format_value_full(clampf(att_comm.pillage_effectiveness, 0.0, 1.0)),
+						CommunityData.format_value_full(b_rep.defender_snapshot_wealth),
+					]
+					if not is_equal_approx(b_rep.loot_scale_factor, 1.0):
+						loot_note += ", scaled x%s" % CommunityData.format_value_full(b_rep.loot_scale_factor)
+					lines.append(loot_note)
 				lines.append("")
+
 			var def_left: float = b_rep.defender_snapshot_wealth - def_own_dmg
 			var best_id: int = -1
 			var best_str: float = -1.0
@@ -654,34 +760,39 @@ func step_turn() -> SimEvents.TurnReport:
 				if str_val > best_str:
 					best_str = str_val
 					best_id = aid
+
 			lines.append("Outcome")
-			lines.append("  defender %s: %s - %s damage = %s left  ->  %s" % [
+			lines.append("  Defender %s: %s - %s = %s left -> %s" % [
 				def_comm.community_name,
 				CommunityData.format_value_full(b_rep.defender_snapshot_wealth),
 				CommunityData.format_value_full(def_own_dmg),
 				CommunityData.format_value_full(def_left),
 				"survived" if def_left > 0.0 else "fell"
 			])
-			lines.append("  strongest attacker %s %s vs defender %s" % [
+			for aid in b_rep.attacker_ids:
+				var a_comm: CommunityData = communities[aid]
+				var a_w: float = float(b_rep.attacker_wealths.get(aid, a_comm.snapshot_wealth))
+				var a_taken: float = float(b_rep.raw_damage_by_community.get(aid, 0.0))
+				var a_left: float = a_w - a_taken
+				lines.append("  Attacker %s: %s - %s = %s left -> %s" % [
+					a_comm.community_name,
+					CommunityData.format_value_full(a_w),
+					CommunityData.format_value_full(a_taken),
+					CommunityData.format_value_full(a_left),
+					"survived" if a_left > 0.0 else "fell"
+				])
+			lines.append("  Strongest attacker: %s (%s) vs Defender %s (%s)" % [
 				communities[best_id].community_name if best_id != -1 else "none",
 				CommunityData.format_value_full(best_str if best_id != -1 else 0.0),
-				CommunityData.format_value_full(def_comm.snapshot_strength)
+				def_comm.community_name,
+				CommunityData.format_value_full(def_str)
 			])
-			lines.append("  dealt to attackers (combined) %s" % CommunityData.format_value_full(att_sum_dealt))
 			if b_rep.winner_id == b_rep.original_owner_id:
-				lines.append("  winner: %s holds the hex (ties favour the defender)" % def_comm.community_name)
+				lines.append("  Winner: %s holds the hex (ties favor the defender)" % def_comm.community_name)
 			elif b_rep.winner_id != -1:
-				var win_comm: CommunityData = communities[b_rep.winner_id]
-				lines.append("  winner: %s takes the hex" % win_comm.community_name)
-				lines.append("  loot   %s strength x %s pillage = %s demand (capped at %s) -> %s looted" % [
-					CommunityData.format_value_full(win_comm.snapshot_strength),
-					CommunityData.format_value_full(clampf(win_comm.pillage_effectiveness, 0.0, 1.0)),
-					CommunityData.format_value_full(b_rep.raw_loot_demand),
-					CommunityData.format_value_full(b_rep.defender_snapshot_wealth),
-					CommunityData.format_value_full(b_rep.loot_transferred)
-				])
+				lines.append("  Winner: %s takes the hex" % communities[b_rep.winner_id].community_name)
 			else:
-				lines.append("  winner: none — defender and every attacker fell; the hex reverts to unowned")
+				lines.append("  Winner: none — defender and every attacker fell; the hex reverts to unowned")
 		else:
 			# Contested unowned hex
 			headline = "Skirmish at free hex (%d,%d) [%s, res %d] — %d attacker(s), no owner" % [
@@ -691,25 +802,67 @@ func step_turn() -> SimEvents.TurnReport:
 			lines.append("")
 			for aid in b_rep.attacker_ids:
 				var att_comm2: CommunityData = communities[aid]
-				var rival_parts: PackedStringArray = PackedStringArray()
+				var att_w2: float = float(b_rep.attacker_wealths.get(aid, att_comm2.snapshot_wealth))
+				var att_str2: float = float(b_rep.attacker_strengths.get(aid, att_comm2.snapshot_strength))
+				var att_dev2: float = float(b_rep.attacker_devastations.get(aid, 0.0))
+				var took_parts: PackedStringArray = PackedStringArray()
+				var dealt_parts2: PackedStringArray = PackedStringArray()
+				var field_mult2: float = minf(1.0, maxf(0.0, att_dev2))
+				var field_dmg2: float = CommunityData.snap_value(att_str2 * field_mult2)
+				var field_expr2: String = (
+					"%s*%s" % [CommunityData.format_value_full(att_str2), CommunityData.format_value_full(field_mult2)]
+					if field_mult2 < 1.0
+					else CommunityData.format_value_full(att_str2)
+				)
 				for other_id in b_rep.attacker_ids:
 					if other_id == aid:
 						continue
-					rival_parts.append(CommunityData.format_value_full(float(b_rep.attacker_strengths.get(other_id, 0.0))))
-				var rival_sum_text: String = " + ".join(rival_parts) if not rival_parts.is_empty() else "0"
+					var o_comm2: CommunityData = communities[other_id]
+					var o_str: float = float(b_rep.attacker_strengths.get(other_id, 0.0))
+					var o_mult: float = minf(1.0, maxf(0.0, float(b_rep.attacker_devastations.get(other_id, 1.0))))
+					if o_mult < 1.0:
+						took_parts.append("%s*%s from %s" % [
+							CommunityData.format_value_full(o_str),
+							CommunityData.format_value_full(o_mult),
+							o_comm2.community_name,
+						])
+					else:
+						took_parts.append("%s from %s" % [
+							CommunityData.format_value_full(o_str),
+							o_comm2.community_name,
+						])
+					dealt_parts2.append("%s to %s (%s)" % [
+						CommunityData.format_value_full(field_dmg2),
+						o_comm2.community_name,
+						field_expr2,
+					])
 				lines.append("Attacker %s" % att_comm2.community_name)
-				lines.append("  strength %s" % CommunityData.format_value_full(float(b_rep.attacker_strengths.get(aid, 0.0))))
-				lines.append("  took   %s damage = %s combined strength of the other %d attacker(s) (no reduction in combat)" % [
+				lines.append("  wealth: %s" % CommunityData.format_value_full(att_w2))
+				lines.append("  strength: %s" % CommunityData.format_value_full(att_str2))
+				lines.append("  devastation: %s" % CommunityData.format_value_full(att_dev2))
+				lines.append("  Took %s damage (%s)" % [
 					CommunityData.format_value_full(float(b_rep.raw_damage_by_community.get(aid, 0.0))),
-					rival_sum_text,
-					b_rep.attacker_ids.size() - 1
+					" + ".join(took_parts) if not took_parts.is_empty() else "0",
 				])
+				lines.append("  Dealt %s" % ", ".join(dealt_parts2))
 				lines.append("")
 			lines.append("Outcome")
+			for aid in b_rep.attacker_ids:
+				var a_comm2: CommunityData = communities[aid]
+				var a_w2: float = float(b_rep.attacker_wealths.get(aid, a_comm2.snapshot_wealth))
+				var a_taken2: float = float(b_rep.raw_damage_by_community.get(aid, 0.0))
+				var a_left2: float = a_w2 - a_taken2
+				lines.append("  Attacker %s: %s - %s = %s left -> %s" % [
+					a_comm2.community_name,
+					CommunityData.format_value_full(a_w2),
+					CommunityData.format_value_full(a_taken2),
+					CommunityData.format_value_full(a_left2),
+					"survived" if a_left2 > 0.0 else "fell"
+				])
 			if b_rep.winner_id != -1:
-				lines.append("  winner: %s claims the free hex (highest surviving strength)" % communities[b_rep.winner_id].community_name)
+				lines.append("  Winner: %s claims the free hex (highest surviving strength)" % communities[b_rep.winner_id].community_name)
 			else:
-				lines.append("  winner: none — no attacker survived; the hex stays unowned")
+				lines.append("  Winner: none — no attacker survived; the hex stays unowned")
 		b_rep.summary = headline
 		b_rep.detail = "\n".join(lines)
 		tile.last_event_summary = "[Iter %d • T%d] %s" % [current_iteration, current_turn, headline]
@@ -723,52 +876,84 @@ func step_turn() -> SimEvents.TurnReport:
 		var raid_lines: Array[String] = []
 		raid_lines.append(raid_headline)
 		raid_lines.append("")
-		raid_lines.append("Snapshot")
-		raid_lines.append("  raider  wealth %s   strength %s" % [
-			CommunityData.format_value_full(raid_att.snapshot_wealth),
-			CommunityData.format_value_full(r_rep.attacker_snapshot_strength)
-		])
-		raid_lines.append("  target  wealth %s   strength %s" % [
-			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
-			CommunityData.format_value_full(r_rep.defender_snapshot_strength)
-		])
-		raid_lines.append("")
-		raid_lines.append("Damage")
-		raid_lines.append("  raider takes %s strength x (1 - %s mobility) = %s" % [
-			CommunityData.format_value_full(r_rep.defender_snapshot_strength),
-			CommunityData.format_value_full(r_rep.raiding_mobility),
-			CommunityData.format_value_full(r_rep.attacker_damage)
-		])
-		raid_lines.append("  target takes %s strength x %s devastation = %s" % [
+		var r_def_dev: float = maxf(0.0, r_rep.defender_devastation)
+		var r_def_mult: float = minf(1.0, r_def_dev)
+		var r_att_took_expr: String = (
+			"%s*%s*(1-%s) from %s" % [
+				CommunityData.format_value_full(r_rep.defender_snapshot_strength),
+				CommunityData.format_value_full(r_def_mult),
+				CommunityData.format_value_full(r_rep.raiding_mobility),
+				raid_def.community_name,
+			]
+			if r_def_mult < 1.0
+			else "%s*(1-%s) from %s" % [
+				CommunityData.format_value_full(r_rep.defender_snapshot_strength),
+				CommunityData.format_value_full(r_rep.raiding_mobility),
+				raid_def.community_name,
+			]
+		)
+		var r_def_took_expr: String = "%s*%s from %s" % [
 			CommunityData.format_value_full(r_rep.attacker_snapshot_strength),
 			CommunityData.format_value_full(r_rep.devastation),
-			CommunityData.format_value_full(r_rep.defender_damage)
-		])
-		raid_lines.append("")
-		raid_lines.append("Loot")
-		var loot_line: String = "  demand %s strength x %s pillage = %s (capped at target snapshot wealth %s)" % [
+			raid_att.community_name,
+		]
+		var r_loot_note: String = "  Looted %s (%s*%s pillage, capped at %s)" % [
+			CommunityData.format_value_full(r_rep.loot_transferred),
 			CommunityData.format_value_full(r_rep.attacker_snapshot_strength),
 			CommunityData.format_value_full(r_rep.pillage_effectiveness),
-			CommunityData.format_value_full(r_rep.raw_loot_demand),
-			CommunityData.format_value_full(r_rep.defender_snapshot_wealth)
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
 		]
 		if not is_equal_approx(r_rep.loot_scale_factor, 1.0):
-			loot_line += ", scaled by %s (demands exceeded the target's snapshot wealth)" % CommunityData.format_value_full(r_rep.loot_scale_factor)
-		loot_line += " -> %s looted" % CommunityData.format_value_full(r_rep.loot_transferred)
-		raid_lines.append(loot_line)
-		raid_lines.append("")
-		raid_lines.append("Wealth after")
-		raid_lines.append("  raider  %s -> %s  (damage -%s, loot +%s)" % [
-			CommunityData.format_value_full(raid_att.snapshot_wealth),
-			CommunityData.format_value_full(raid_att.snapshot_wealth - r_rep.attacker_damage + r_rep.loot_transferred),
+			r_loot_note += ", scaled x%s" % CommunityData.format_value_full(r_rep.loot_scale_factor)
+
+		raid_lines.append("Raider %s" % raid_att.community_name)
+		raid_lines.append("  wealth: %s" % CommunityData.format_value_full(raid_att.snapshot_wealth))
+		raid_lines.append("  strength: %s" % CommunityData.format_value_full(r_rep.attacker_snapshot_strength))
+		raid_lines.append("  devastation: %s" % CommunityData.format_value_full(r_rep.devastation))
+		raid_lines.append("  raid mobility: %s" % CommunityData.format_value_full(r_rep.raiding_mobility))
+		raid_lines.append("  Took %s damage (%s)" % [
 			CommunityData.format_value_full(r_rep.attacker_damage),
-			CommunityData.format_value_full(r_rep.loot_transferred)
+			r_att_took_expr,
 		])
-		raid_lines.append("  target  %s -> %s  (damage -%s, loot -%s)" % [
-			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
-			CommunityData.format_value_full(r_rep.defender_snapshot_wealth - r_rep.defender_damage - r_rep.loot_transferred),
+		raid_lines.append("  Dealt %s damage (%s*%s to %s)" % [
 			CommunityData.format_value_full(r_rep.defender_damage),
-			CommunityData.format_value_full(r_rep.loot_transferred)
+			CommunityData.format_value_full(r_rep.attacker_snapshot_strength),
+			CommunityData.format_value_full(r_rep.devastation),
+			raid_def.community_name,
+		])
+		raid_lines.append(r_loot_note)
+		raid_lines.append("")
+		raid_lines.append("Defender %s" % raid_def.community_name)
+		raid_lines.append("  wealth: %s" % CommunityData.format_value_full(r_rep.defender_snapshot_wealth))
+		raid_lines.append("  strength: %s" % CommunityData.format_value_full(r_rep.defender_snapshot_strength))
+		raid_lines.append("  devastation: %s" % CommunityData.format_value_full(r_def_dev))
+		raid_lines.append("  Took %s damage (%s)" % [
+			CommunityData.format_value_full(r_rep.defender_damage),
+			r_def_took_expr,
+		])
+		raid_lines.append("  Dealt %s damage (%s)" % [
+			CommunityData.format_value_full(r_rep.attacker_damage),
+			r_att_took_expr.replace(" from " + raid_def.community_name, " to " + raid_att.community_name),
+		])
+		raid_lines.append("  Lost %s loot to %s" % [
+			CommunityData.format_value_full(r_rep.loot_transferred),
+			raid_att.community_name,
+		])
+		raid_lines.append("")
+		raid_lines.append("Outcome")
+		raid_lines.append("  Raider %s: %s - %s + %s = %s" % [
+			raid_att.community_name,
+			CommunityData.format_value_full(raid_att.snapshot_wealth),
+			CommunityData.format_value_full(r_rep.attacker_damage),
+			CommunityData.format_value_full(r_rep.loot_transferred),
+			CommunityData.format_value_full(raid_att.snapshot_wealth - r_rep.attacker_damage + r_rep.loot_transferred),
+		])
+		raid_lines.append("  Defender %s: %s - %s - %s = %s" % [
+			raid_def.community_name,
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth),
+			CommunityData.format_value_full(r_rep.defender_damage),
+			CommunityData.format_value_full(r_rep.loot_transferred),
+			CommunityData.format_value_full(r_rep.defender_snapshot_wealth - r_rep.defender_damage - r_rep.loot_transferred),
 		])
 		r_rep.summary = raid_headline
 		r_rep.detail = "\n".join(raid_lines)
@@ -1036,7 +1221,8 @@ func _evaluate_community_action(comm: CommunityData) -> SimEvents.IntendedAction
 		var rtile: HexTileData = grid.tiles[rtid]
 		var def_comm: CommunityData = communities[rtile.owner_id]
 		var tie_roll: float = rng.next_float()
-		var expected_self_dmg: float = def_comm.snapshot_strength
+		var def_dev_mult_c: float = minf(1.0, maxf(0.0, def_comm.devastation))
+		var expected_self_dmg: float = CommunityData.snap_value(def_comm.snapshot_strength * def_dev_mult_c)
 		# Conquest is never initiated unless attacker strictly out-strengths defender and survives 1v1 combat
 		if comm.snapshot_strength <= def_comm.snapshot_strength:
 			continue
@@ -1064,7 +1250,8 @@ func _evaluate_community_action(comm: CommunityData) -> SimEvents.IntendedAction
 			def_comm.snapshot_wealth,
 			comm.snapshot_strength * clampf(comm.pillage_effectiveness, 0.0, 1.0)
 		)
-		var exp_self_dmg: float = def_comm.snapshot_strength * (1.0 - clampf(comm.raiding_mobility, 0.0, 1.0))
+		var def_dev_mult_r: float = minf(1.0, maxf(0.0, def_comm.devastation))
+		var exp_self_dmg: float = def_comm.snapshot_strength * def_dev_mult_r * (1.0 - clampf(comm.raiding_mobility, 0.0, 1.0))
 		var net_raid_gain: float = exp_loot - exp_self_dmg
 		if net_raid_gain > best_raid_gain or (net_raid_gain == best_raid_gain and tie_roll > best_raid_tie):
 			best_raid_gain = net_raid_gain
@@ -1193,25 +1380,19 @@ func _set_current_log_turn_summary(summary: String) -> void:
 
 
 func _format_turn_log_summary(report: SimEvents.TurnReport) -> String:
-	## "6x peaceful expansion, 1x Skirmish, 4x Conquest, 2x Raid" — zero categories are omitted.
-	## Counts are per acting community, so 4 attackers on one hex read as 4x Conquest.
+	## "3xClaims, 1xAttacks, 1xRaids, 3xRests" — zero categories are omitted.
+	## Counts are per acting community, so 4 attackers on one hex read as 4xAttacks.
 	var parts: PackedStringArray = PackedStringArray()
-	# A claim is only "peaceful" when the hex was uncontested; two communities racing for the
-	# same free hex is a Skirmish, not peaceful expansion.
-	var peaceful: int = report.claims_count
-	var skirmish: int = maxi(0, report.expansion_count - report.claims_count)
-	if peaceful > 0:
-		parts.append("%dx peaceful expansion" % peaceful)
-	if skirmish > 0:
-		parts.append("%dx Skirmish" % skirmish)
-	if report.rest_count > 0:
-		parts.append("%dx rest" % report.rest_count)
+	if report.expansion_count > 0:
+		parts.append("%dxClaims" % report.expansion_count)
 	if report.conquest_count > 0:
-		parts.append("%dx Conquest" % report.conquest_count)
+		parts.append("%dxAttacks" % report.conquest_count)
 	if report.raid_count > 0:
-		parts.append("%dx Raid" % report.raid_count)
+		parts.append("%dxRaids" % report.raid_count)
+	if report.rest_count > 0:
+		parts.append("%dxRests" % report.rest_count)
 	if not report.eliminated_ids.is_empty():
-		parts.append("%dx elimination" % report.eliminated_ids.size())
+		parts.append("%dxEliminations" % report.eliminated_ids.size())
 	return ", ".join(parts)
 
 

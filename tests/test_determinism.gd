@@ -19,6 +19,7 @@ func _init() -> void:
 	all_passed = _test_step_back_across_iterations_and_limits() and all_passed
 	all_passed = _test_display_formatting_and_collapsible_log() and all_passed
 	all_passed = _test_two_decimal_precision_and_turn_summary() and all_passed
+	all_passed = _test_devastation_below_one_reduces_all_combat_damage() and all_passed
 
 	if all_passed:
 		print("[DeterminismSuite] ALL TESTS PASSED.")
@@ -685,19 +686,17 @@ func _test_two_decimal_precision_and_turn_summary() -> bool:
 		if acted > 0 and summary.is_empty():
 			printerr("Turn %d has %d acting communities but no header summary" % [step, acted])
 			return false
-		var peaceful: int = rep.claims_count
-		var skirmish: int = maxi(0, rep.expansion_count - rep.claims_count)
-		if peaceful > 0 and not summary.contains("%dx peaceful expansion" % peaceful):
-			printerr("Header summary missing peaceful expansion count: %s" % summary)
+		if rep.expansion_count > 0 and not summary.contains("%dxClaims" % rep.expansion_count):
+			printerr("Header summary missing claims count: %s" % summary)
 			return false
-		if skirmish > 0 and not summary.contains("%dx Skirmish" % skirmish):
-			printerr("Header summary missing skirmish count: %s" % summary)
+		if rep.conquest_count > 0 and not summary.contains("%dxAttacks" % rep.conquest_count):
+			printerr("Header summary missing attacks count: %s" % summary)
 			return false
-		if rep.raid_count > 0 and not summary.contains("%dx Raid" % rep.raid_count):
-			printerr("Header summary missing raid count: %s" % summary)
+		if rep.raid_count > 0 and not summary.contains("%dxRaids" % rep.raid_count):
+			printerr("Header summary missing raids count: %s" % summary)
 			return false
-		if rep.conquest_count > 0 and not summary.contains("%dx Conquest" % rep.conquest_count):
-			printerr("Header summary missing conquest count: %s" % summary)
+		if rep.rest_count > 0 and not summary.contains("%dxRests" % rep.rest_count):
+			printerr("Header summary missing rests count: %s" % summary)
 			return false
 		if not summary.is_empty():
 			summary_seen += 1
@@ -737,6 +736,128 @@ func _test_two_decimal_precision_and_turn_summary() -> bool:
 				return false
 
 	print("[PASS] Cent-precise wealth/growth/strength/traits, per-claim log lines, and turn header summaries verified.")
+	return true
+
+
+func _test_devastation_below_one_reduces_all_combat_damage() -> bool:
+	# 3-hex linear/triangle world where Attacker A (dev 0.5) and Attacker B (dev 2.0) both attack Defender D (dev 0.4).
+	# Expected damage:
+	# - D takes A.str * 0.5 + B.str * 2.0 (full devastation on D's homeland)
+	# - A takes D.str * 0.4 + B.str * 1.0 (D's dev < 1 reduces damage; B's dev > 1 has no bonus against A)
+	# - B takes D.str * 0.4 + A.str * 0.5 (D's dev < 1 and A's dev < 1 both reduce damage)
+	var cfg := SimConfig.new()
+	cfg.world_seed = 4242
+	cfg.hex_count = 3
+	cfg.requested_community_count = 3
+	cfg.water_ratio = 0.0
+	cfg.mountain_ratio = 0.0
+
+	var sim := Simulation.new()
+	sim.initialize_world(cfg)
+	if sim.communities.size() != 3:
+		printerr("Expected 3 communities on 3-hex world")
+		return false
+
+	# Ensure all 3 hexes are mutually adjacent (pick a 3-way triangle in a 4-hex 2x2 grid)
+	var cfg_hexes: int = 4
+	cfg.hex_count = cfg_hexes
+	sim.initialize_world(cfg)
+	var t0: int = -1
+	var t1: int = -1
+	var t2: int = -1
+	for i in range(sim.grid.total_hexes):
+		var ni: PackedInt32Array = sim.grid.get_neighbors(i)
+		for a_idx in range(ni.size()):
+			for b_idx in range(a_idx + 1, ni.size()):
+				var ca: int = ni[a_idx]
+				var cb: int = ni[b_idx]
+				if sim.grid.get_neighbors(ca).has(cb):
+					t0 = i
+					t1 = ca
+					t2 = cb
+					break
+			if t0 != -1:
+				break
+		if t0 != -1:
+			break
+	if t0 == -1:
+		printerr("Could not find a 3-hex triangle in 4-hex grid!")
+		return false
+
+	# Clear ownership and place Defender D on t0, Attacker A on t1, Attacker B on t2
+	for tile in sim.grid.tiles:
+		tile.owner_id = -1
+	for c in sim.communities:
+		c.owned_tile_ids.clear()
+		c.alive = false
+	var d_comm: CommunityData = sim.communities[0]
+	var a_comm: CommunityData = sim.communities[1]
+	var b_comm: CommunityData = sim.communities[2]
+	d_comm.alive = true
+	a_comm.alive = true
+	b_comm.alive = true
+	d_comm.owned_tile_ids = [t0]
+	a_comm.owned_tile_ids = [t1]
+	b_comm.owned_tile_ids = [t2]
+	sim.grid.tiles[t0].owner_id = d_comm.id
+	sim.grid.tiles[t1].owner_id = a_comm.id
+	sim.grid.tiles[t2].owner_id = b_comm.id
+	sim.grid.tiles[t0].resource = 5
+	# Also give the 4th hex (if any) to D so A & B only target t0 as a rival tile
+	for tile in sim.grid.tiles:
+		if tile.owner_id == -1:
+			tile.owner_id = d_comm.id
+			d_comm.owned_tile_ids.append(tile.id)
+			tile.resource = 1
+
+	# Give high wealth & zero productivity so growth = 0 and everyone survives cleanly
+	d_comm.wealth = 1000.0
+	d_comm.productivity = 0.0
+	d_comm.militarism = 1.0 # str = 10.0
+	d_comm.devastation = 0.4 # < 1 -> deals 4.0 to everyone it combats
+	d_comm.grabbiness = 0.0
+	d_comm.aggressiveness = 0.0
+
+	a_comm.wealth = 2000.0
+	a_comm.productivity = 0.0
+	a_comm.militarism = 1.0 # str = 20.0
+	a_comm.devastation = 0.5 # < 1 -> deals 10.0 to BOTH D and B
+	a_comm.grabbiness = 1.0
+	a_comm.aggressiveness = 1.0
+	a_comm.raid_bias = 0.0
+	a_comm.pillage_effectiveness = 0.0
+	a_comm.payoff_horizon = 50.0
+
+	b_comm.wealth = 2000.0
+	b_comm.productivity = 0.0
+	b_comm.militarism = 1.0 # str = 20.0
+	b_comm.devastation = 2.0 # > 1 -> deals 40.0 to D, capped at 20.0 to A
+	b_comm.grabbiness = 1.0
+	b_comm.aggressiveness = 1.0
+	b_comm.raid_bias = 0.0
+	b_comm.pillage_effectiveness = 0.0
+	b_comm.payoff_horizon = 50.0
+
+	var rep: SimEvents.TurnReport = sim.step_turn()
+	if rep.battles.size() != 1:
+		printerr("Expected 1 contested battle on D's hex, got %d" % rep.battles.size())
+		return false
+	var b_rep: SimEvents.BattleReport = rep.battles[0]
+	var dmg_d: float = float(b_rep.raw_damage_by_community.get(d_comm.id, -1.0))
+	var dmg_a: float = float(b_rep.raw_damage_by_community.get(a_comm.id, -1.0))
+	var dmg_b: float = float(b_rep.raw_damage_by_community.get(b_comm.id, -1.0))
+
+	if not is_equal_approx(dmg_d, 50.0):
+		printerr("Expected D to take 50.0 (10.0 + 40.0), got %.2f" % dmg_d)
+		return false
+	if not is_equal_approx(dmg_a, 24.0):
+		printerr("Expected A to take 24.0 (D 4.0 + B 20.0), got %.2f" % dmg_a)
+		return false
+	if not is_equal_approx(dmg_b, 14.0):
+		printerr("Expected B to take 14.0 (D 4.0 + A 10.0), got %.2f" % dmg_b)
+		return false
+
+	print("[PASS] Devastation < 1.0 reduces damage to all combat opponents while > 1.0 applies only to defenders.")
 	return true
 
 
