@@ -2,14 +2,16 @@ class_name CircularTurnTimer
 extends PanelContainer
 
 ## Bottom-right circular radial progress bar with speed controls underneath.
-## - Pause: nothing happens (toggled ONLY by Spacebar or Pause button).
+## - Pause: nothing happens (toggled by Spacebar or Pause button; stepping back a turn also pauses).
 ## - Setting Speed 1-4 or MAX NEVER unpauses.
 ## - Speed 1 = 10.0s, Speed 2 = 5.0s, Speed 3 = 2.0s, Speed 4 = 0.1s.
 ## - Speed 5 (MAX) = Frame-budgeted turbo batch execution (hides map until paused to eliminate flicker).
 ## - Next Turn button enabled for immediate single-turn advance.
+## - Prev Turn button (Left Arrow) rewinds 1 turn and pauses, so a running timer never replays the undone turn.
 
 signal turn_calculation_started()
 signal turn_triggered()
+signal turn_back_triggered()
 signal batch_turns_requested(budget_usec: int)
 signal turn_calculation_finished()
 signal max_speed_active_changed(is_active: bool)
@@ -18,8 +20,8 @@ signal abandon_iteration_requested()
 
 const SPEED_MAX: int = 5
 const MAX_FRAME_BUDGET_USEC: int = 11500 # ~11.5 ms per frame keeps UI responsive at ~60 FPS
-const RIGHT_HOLD_INITIAL_DELAY_SEC: float = 0.28 # Prevents accidental double-step on a normal tap
-const RIGHT_HOLD_TURN_INTERVAL_SEC: float = 0.08 # ~12.5 turns/sec cap while holding Right Arrow (smooth, map visible)
+const TURN_KEY_HOLD_INITIAL_DELAY_SEC: float = 0.28 # Prevents accidental double-step on a normal tap
+const TURN_KEY_HOLD_INTERVAL_SEC: float = 0.08 # ~12.5 turns/sec cap while holding Left/Right Arrow (smooth, map visible)
 
 const SPEED_DURATIONS: Dictionary = {
 	1: 10.0,
@@ -99,10 +101,12 @@ var measured_turns_per_sec: float = 0.0
 
 var _is_calculating: bool = false
 var _was_max_active: bool = false
-var _right_key_held: bool = false
-var _right_key_hold_sec: float = 0.0
-var _right_key_repeat_accum: float = 0.0
+var _can_step_back: bool = false
+var _held_turn_key: Key = KEY_NONE # KEY_LEFT, KEY_RIGHT, or KEY_NONE (most recent press wins)
+var _turn_key_hold_sec: float = 0.0
+var _turn_key_repeat_accum: float = 0.0
 var _ring_canvas: _RingCanvas = null
+var _prev_turn_btn: Button = null
 var _pause_btn: Button = null
 var _next_turn_btn: Button = null
 var _speed_buttons: Dictionary = {} # int -> Button
@@ -145,21 +149,32 @@ func _build_ui() -> void:
 	_speed_caption.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
 	root_vbox.add_child(_speed_caption)
 
-	# Row 1 under circle: Pause (Space) + Next Turn
+	# Row 1 under circle: Prev Turn + Pause (Space) + Next Turn
 	var top_controls := HBoxContainer.new()
 	top_controls.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_controls.add_theme_constant_override("separation", 5)
 	root_vbox.add_child(top_controls)
 
+	_prev_turn_btn = Button.new()
+	_prev_turn_btn.text = "|< Prev Turn"
+	_prev_turn_btn.custom_minimum_size = Vector2(80.0, 26.0)
+	_prev_turn_btn.add_theme_font_size_override("font_size", 11)
+	_prev_turn_btn.tooltip_text = "Step back 1 turn and pause (Left Arrow; hold to rewind)."
+	UiThemeHelper.style_button(_prev_turn_btn, false)
+	_prev_turn_btn.pressed.connect(trigger_manual_prev_turn)
+	top_controls.add_child(_prev_turn_btn)
+
 	_pause_btn = Button.new()
-	_pause_btn.custom_minimum_size = Vector2(118.0, 26.0)
+	_pause_btn.custom_minimum_size = Vector2(106.0, 26.0)
+	_pause_btn.add_theme_font_size_override("font_size", 11)
 	_pause_btn.tooltip_text = "Toggle Pause / Unpause (Spacebar)."
 	_pause_btn.pressed.connect(toggle_pause)
 	top_controls.add_child(_pause_btn)
 
 	_next_turn_btn = Button.new()
 	_next_turn_btn.text = "Next Turn >|"
-	_next_turn_btn.custom_minimum_size = Vector2(98.0, 26.0)
+	_next_turn_btn.custom_minimum_size = Vector2(80.0, 26.0)
+	_next_turn_btn.add_theme_font_size_override("font_size", 11)
 	_next_turn_btn.tooltip_text = "Advance simulation by 1 turn immediately (Right Arrow; hold to fast-forward)."
 	UiThemeHelper.style_button(_next_turn_btn, false)
 	_next_turn_btn.pressed.connect(trigger_manual_next_turn)
@@ -229,45 +244,52 @@ func _unhandled_input(event: InputEvent) -> void:
 					return
 				toggle_pause()
 				get_viewport().set_input_as_handled()
-		elif ke.keycode == KEY_RIGHT:
-			var focused_r: Control = get_viewport().gui_get_focus_owner()
-			if focused_r is LineEdit:
-				_right_key_held = false
+		elif ke.keycode == KEY_RIGHT or ke.keycode == KEY_LEFT:
+			var focused_t: Control = get_viewport().gui_get_focus_owner()
+			if focused_t is LineEdit:
+				_set_held_turn_key(KEY_NONE)
 				return
 			if ke.pressed:
 				if not ke.echo:
-					_right_key_held = true
-					_right_key_hold_sec = 0.0
-					_right_key_repeat_accum = 0.0
-					if not is_max_speed_running():
-						trigger_manual_next_turn()
-				get_viewport().set_input_as_handled()
-			else:
-				_right_key_held = false
-				_right_key_hold_sec = 0.0
-				_right_key_repeat_accum = 0.0
-				get_viewport().set_input_as_handled()
+					_set_held_turn_key(ke.keycode)
+					_trigger_turn_for_key(ke.keycode)
+			elif _held_turn_key == ke.keycode:
+				_set_held_turn_key(KEY_NONE)
+			get_viewport().set_input_as_handled()
+
+
+func _set_held_turn_key(key: Key) -> void:
+	_held_turn_key = key
+	_turn_key_hold_sec = 0.0
+	_turn_key_repeat_accum = 0.0
+
+
+func _trigger_turn_for_key(key: Key) -> void:
+	if is_max_speed_running():
+		return
+	if key == KEY_LEFT:
+		trigger_manual_prev_turn()
+	else:
+		trigger_manual_next_turn()
 
 
 func _process(delta: float) -> void:
 	if _is_calculating:
 		return
 
-	# Hold-Right-Arrow fast-forward (capped rate, max 1 turn per frame, map remains visible)
-	if _right_key_held:
+	# Hold-Arrow fast-forward / rewind (capped rate, max 1 turn per frame, map remains visible)
+	if _held_turn_key != KEY_NONE:
 		var focused_ctrl: Control = get_viewport().gui_get_focus_owner()
-		if (not Input.is_key_pressed(KEY_RIGHT)) or (focused_ctrl is LineEdit):
-			_right_key_held = false
-			_right_key_hold_sec = 0.0
-			_right_key_repeat_accum = 0.0
+		if (not Input.is_key_pressed(_held_turn_key)) or (focused_ctrl is LineEdit):
+			_set_held_turn_key(KEY_NONE)
 		elif not is_max_speed_running():
-			_right_key_hold_sec += delta
-			if _right_key_hold_sec >= RIGHT_HOLD_INITIAL_DELAY_SEC:
-				_right_key_repeat_accum += delta
-				if _right_key_repeat_accum >= RIGHT_HOLD_TURN_INTERVAL_SEC:
+			_turn_key_hold_sec += delta
+			if _turn_key_hold_sec >= TURN_KEY_HOLD_INITIAL_DELAY_SEC:
+				_turn_key_repeat_accum += delta
+				if _turn_key_repeat_accum >= TURN_KEY_HOLD_INTERVAL_SEC:
 					# Cap to 1 turn per rendered frame to avoid stutter/flickering bursts
-					_right_key_repeat_accum = fmod(_right_key_repeat_accum, RIGHT_HOLD_TURN_INTERVAL_SEC)
-					trigger_manual_next_turn()
+					_turn_key_repeat_accum = fmod(_turn_key_repeat_accum, TURN_KEY_HOLD_INTERVAL_SEC)
+					_trigger_turn_for_key(_held_turn_key)
 					return
 
 	if is_paused:
@@ -339,6 +361,31 @@ func trigger_manual_next_turn() -> void:
 	_execute_single_turn_now()
 
 
+func set_can_step_back(can_step_back: bool) -> void:
+	_can_step_back = can_step_back
+	_refresh_prev_turn_button()
+
+
+func trigger_manual_prev_turn() -> void:
+	if _is_calculating or not _can_step_back or is_max_speed_running():
+		return
+	UiThemeHelper.commit_active_focus(self)
+	# Rewinding always pauses; otherwise a running timer would immediately replay the undone turn.
+	is_paused = true
+	_is_calculating = true
+	turn_calculation_started.emit()
+	turn_back_triggered.emit()
+	progress_ratio = 0.0
+	_is_calculating = false
+	turn_calculation_finished.emit()
+	_refresh_visuals()
+
+
+func _refresh_prev_turn_button() -> void:
+	if _prev_turn_btn != null:
+		_prev_turn_btn.disabled = (not _can_step_back) or is_max_speed_running()
+
+
 func _on_end_iteration_all_win_pressed() -> void:
 	if _is_calculating:
 		return
@@ -404,4 +451,5 @@ func _refresh_visuals() -> void:
 	_speed_caption.text = ("Paused • Set: %s (%s)" % [lvl_tag, rate_note]) if is_paused else (
 		"Running • %s (%s)" % [lvl_tag, rate_note]
 	)
+	_refresh_prev_turn_button()
 	_sync_ring()

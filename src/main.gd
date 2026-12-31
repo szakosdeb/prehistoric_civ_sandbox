@@ -32,6 +32,7 @@ func _ready() -> void:
 	hex_map_view.tile_clicked.connect(_on_tile_clicked)
 
 	hud.turn_step_requested.connect(_on_turn_step_requested)
+	hud.turn_back_requested.connect(_on_turn_back_requested)
 	hud.batch_turns_requested.connect(_on_batch_turns_requested)
 	hud.max_speed_active_changed.connect(_on_max_speed_active_changed)
 	hud.end_iteration_all_win_requested.connect(_on_end_iteration_all_win_requested)
@@ -66,6 +67,19 @@ func _on_turn_step_requested() -> void:
 	else:
 		hex_map_view.queue_redraw()
 		hud.refresh_all()
+
+
+func _on_turn_back_requested() -> void:
+	var iteration_before: int = simulation.current_iteration
+	if not simulation.step_back():
+		return
+	var iteration_changed: bool = simulation.current_iteration != iteration_before
+	if iteration_changed:
+		hex_map_view.bind_simulation(simulation)
+	else:
+		hex_map_view.queue_redraw()
+	hud.on_turn_stepped_back(iteration_changed)
+	hex_map_view.set_selected_community(hud.selected_community_id)
 
 
 func _on_batch_turns_requested(budget_usec: int) -> void:

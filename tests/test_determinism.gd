@@ -15,6 +15,8 @@ func _init() -> void:
 	all_passed = _test_iterations_peaceful_end_and_epoch_means() and all_passed
 	all_passed = _test_manual_end_and_abandon_iteration() and all_passed
 	all_passed = _test_custom_communities_replacement() and all_passed
+	all_passed = _test_step_back_restores_and_replays() and all_passed
+	all_passed = _test_step_back_across_iterations_and_limits() and all_passed
 
 	if all_passed:
 		print("[DeterminismSuite] ALL TESTS PASSED.")
@@ -397,6 +399,134 @@ func _test_manual_end_and_abandon_iteration() -> bool:
 		return false
 
 	print("[PASS] End Iteration (All Win) and Abandon Iteration verified.")
+	return true
+
+
+func _full_state_digest(sim: Simulation) -> String:
+	## Covers everything step_back must restore, including fields outside compute_state_hash().
+	var parts: Array = [
+		sim.compute_state_hash(),
+		sim.config.world_seed,
+		sim.passable_tile_count,
+		sim.spawned_community_count,
+		sim.discarded_community_count,
+		sim.epoch_winner_trait_sums,
+		sim.epoch_custom_win_counts,
+		sim.recent_logs,
+		sim._current_iter_log_count,
+		sim.last_turn_report.turn_number,
+	]
+	for tile in sim.grid.tiles:
+		parts.append(tile.last_event_summary)
+	for comm in sim.communities:
+		for prop in comm.get_property_list():
+			if (int(prop["usage"]) & PROPERTY_USAGE_SCRIPT_VARIABLE) != 0:
+				parts.append(comm.get(prop["name"]))
+	return var_to_str(parts).sha256_text()
+
+
+func _test_step_back_restores_and_replays() -> bool:
+	var cfg := SimConfig.new()
+	cfg.world_seed = 2468
+	cfg.hex_count = 200
+	cfg.requested_community_count = 14
+
+	var sim := Simulation.new()
+	sim.start_new_epoch(cfg)
+	if sim.can_step_back() or sim.step_back():
+		printerr("A fresh epoch must have no turn to step back to!")
+		return false
+
+	var digests: Array[String] = [_full_state_digest(sim)]
+	for _t in range(80):
+		sim.step_turn()
+		digests.append(_full_state_digest(sim))
+	for idx in range(79, -1, -1):
+		if not sim.step_back() or _full_state_digest(sim) != digests[idx]:
+			printerr("step_back did not restore the exact state of step %d!" % idx)
+			return false
+	for idx in range(1, 81):
+		sim.step_turn()
+		if _full_state_digest(sim) != digests[idx]:
+			printerr("Replay after step_back diverged at step %d!" % idx)
+			return false
+
+	# Edits made before a turn come back with it; edits made after it are discarded.
+	sim.start_new_epoch(cfg)
+	sim.communities[0].productivity = 3.5
+	sim.step_turn()
+	sim.communities[0].productivity = 9.0
+	sim.step_back()
+	if not is_equal_approx(sim.communities[0].productivity, 3.5):
+		printerr("Expected restored productivity 3.5, got %.2f" % sim.communities[0].productivity)
+		return false
+
+	print("[PASS] step_back restores exact state over 80 turns, replays identically, and restores trait edits.")
+	return true
+
+
+func _test_step_back_across_iterations_and_limits() -> bool:
+	var cfg := SimConfig.new()
+	cfg.world_seed = 1357
+	cfg.hex_count = 36
+	cfg.requested_community_count = 4
+	cfg.water_ratio = 0.0
+	cfg.mountain_ratio = 0.0
+	cfg.peaceful_end_turns = 5
+	cfg.trait_distributions["aggressiveness"]["mean"] = 0.0
+	cfg.trait_distributions["aggressiveness"]["uniform"] = true
+	cfg.create_random_custom_community(SimRng.new(5))
+
+	var sim := Simulation.new()
+	sim.start_new_epoch(cfg)
+
+	# Natural end, End Iteration (All Win), and Abandon Iteration must each be reversible.
+	var before: String = _full_state_digest(sim)
+	var ended: bool = false
+	for _t in range(150):
+		before = _full_state_digest(sim)
+		if sim.step_turn().iteration_ended:
+			ended = true
+			break
+	if not ended:
+		printerr("Expected a natural peaceful iteration end within 150 turns!")
+		return false
+	if not sim.step_back() or _full_state_digest(sim) != before or sim.current_iteration != 1 or not sim.iteration_history.is_empty():
+		printerr("step_back did not reverse a natural iteration end!")
+		return false
+
+	sim.end_current_iteration_all_win()
+	if not sim.step_back() or _full_state_digest(sim) != before or sim.epoch_total_winners != 0:
+		printerr("step_back did not reverse End Iteration (All Win)!")
+		return false
+
+	sim.abandon_current_iteration()
+	# peaceful_end_turns is a live setting, so it must survive the rewind.
+	sim.set_peaceful_end_turns(77)
+	if not sim.step_back() or _full_state_digest(sim) != before:
+		printerr("step_back did not reverse Abandon Iteration!")
+		return false
+	if sim.config.peaceful_end_turns != 77:
+		printerr("step_back must keep the live peaceful_end_turns setting!")
+		return false
+
+	# History is capped, and a new epoch clears it.
+	sim.start_new_epoch(cfg)
+	for _t in range(Simulation.MAX_TURN_HISTORY + 15):
+		sim.step_turn()
+	var steps_back: int = 0
+	while sim.step_back():
+		steps_back += 1
+	if steps_back != Simulation.MAX_TURN_HISTORY:
+		printerr("Expected %d stored turns, got %d" % [Simulation.MAX_TURN_HISTORY, steps_back])
+		return false
+	sim.step_turn()
+	sim.start_new_epoch(cfg)
+	if sim.can_step_back():
+		printerr("start_new_epoch must clear turn history!")
+		return false
+
+	print("[PASS] step_back across natural/manual/abandoned iteration ends, history cap, and epoch reset verified.")
 	return true
 
 

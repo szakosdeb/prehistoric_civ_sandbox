@@ -88,11 +88,15 @@ All decisions are self-centered (evaluating own winnability and net economic gai
 ---
 
 ## 7. Controls & Real-Time Speed Settings
-- **Camera & UI Inputs:** Middle/Right-mouse drag or `WASD` to pan; Scroll wheel zooms the map (over UI panels, `SafeSpinBox` disables accidental wheel-editing and forwards wheel scrolling to the enclosing `ScrollContainer`). Press **Right Arrow** to advance 1 turn (hold to fast-forward at a capped rate with the map visible).
+- **Camera & UI Inputs:** Middle/Right-mouse drag or `WASD` to pan; Scroll wheel zooms the map (over UI panels, `SafeSpinBox` disables accidental wheel-editing and forwards wheel scrolling to the enclosing `ScrollContainer`). Press **Right Arrow** to advance 1 turn (hold to fast-forward at a capped rate with the map visible). Press **Left Arrow** to step back 1 turn (hold to rewind at the same capped rate). Both arrows are ignored while typing in a field or while `MAX` is running.
 - **Full-Height Left Communities Panel & Live Trait Editing:** Displays a compact Hovered Hex strip, an expanded compact Communities leaderboard, and a compressed 3-column live trait editor underneath. Selecting any alive community lets you edit all 9 traits in real time while paused or during the circular turn countdown; controls lock automatically during turn execution and active `MAX` batching.
 - **Bottom-Right Circular Turn Timer:**
   - `Space` or `Pause` button toggles Pause (selecting a speed **never** unpauses).
   - `Next Turn >|` advances 1 turn immediately.
+  - `|< Prev Turn` restores the state from before the latest turn and pauses the timer. It is disabled when no history remains or while `MAX` is running.
+    - Up to `200` steps are kept (`Simulation.MAX_TURN_HISTORY`); generating a new epoch clears them.
+    - The PRNG state is restored too, so stepping back and then forward without edits reproduces the identical turn. Live trait edits made since the restored turn are discarded.
+    - Stepping back crosses iteration boundaries, including `End Iteration (All Win)` and `Abandon Iteration`, and reverses any wins recorded there. `peaceful_end_turns` is a live setting and is not rewound.
   - Speed `1`: `10.0s` / turn | Speed `2`: `5.0s` / turn | Speed `3`: `2.0s` / turn | Speed `4`: `0.1s` / turn | `MAX`: frame-budgeted turbo mode (hides map until paused).
   - `End Iteration (All Win)`: ends the current iteration immediately, counting every surviving community as a winner, and starts the next iteration.
   - `Abandon Iteration`: discards the current iteration from logs & epoch statistics and starts the next iteration fresh.

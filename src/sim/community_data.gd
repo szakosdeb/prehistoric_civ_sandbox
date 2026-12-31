@@ -41,6 +41,33 @@ func _init(community_id: int = 0, initial_name: String = "", community_color: Co
 	color = community_color
 
 
+func duplicate_community() -> CommunityData:
+	## Exact, independent copy of identity, runtime state, and traits (used by turn-history snapshots).
+	var copy := CommunityData.new(id, community_name, color)
+	copy.is_custom = is_custom
+	copy.custom_uid = custom_uid
+	copy.alive = alive
+	copy.eliminated_on_turn = eliminated_on_turn
+	copy.wealth = wealth
+	copy.wealth_growth = wealth_growth
+	copy.strength = strength
+	copy.snapshot_wealth = snapshot_wealth
+	copy.snapshot_strength = snapshot_strength
+	copy.owned_tile_ids = owned_tile_ids.duplicate()
+	copy.productivity = productivity
+	copy.militarism = militarism
+	copy.aggressiveness = aggressiveness
+	copy.devastation = devastation
+	copy.raid_bias = raid_bias
+	copy.raiding_mobility = raiding_mobility
+	copy.pillage_effectiveness = pillage_effectiveness
+	copy.grabbiness = grabbiness
+	copy.payoff_horizon = payoff_horizon
+	copy.last_action_type = last_action_type
+	copy.last_decision_trace = last_decision_trace
+	return copy
+
+
 func total_tile_resources(tiles: Array[HexTileData]) -> int:
 	var sum_res: int = 0
 	for tid in owned_tile_ids:

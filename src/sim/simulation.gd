@@ -29,6 +29,34 @@ var recent_logs: Array[String] = []
 var _current_iter_log_count: int = 0
 const MAX_STORED_LOGS: int = 250
 
+# Step-back history (oldest -> newest), cleared on new epoch
+const MAX_TURN_HISTORY: int = 200
+var _turn_history: Array[TurnSnapshot] = []
+
+
+class TurnSnapshot extends RefCounted:
+	## Complete pre-turn state. Grid topology, terrain, and resources never change within an iteration,
+	## so the grid is held by reference and only its mutable per-tile fields are copied.
+	var config: SimConfig = null
+	var grid: HexGrid = null
+	var tile_owner_ids: PackedInt32Array = PackedInt32Array()
+	var tile_event_summaries: Dictionary = {} # tile_id -> String (non-empty only)
+	var communities: Array[CommunityData] = []
+	var rng_state: int = 0
+	var current_turn: int = 0
+	var peaceful_turns: int = 0
+	var current_iteration: int = 1
+	var iteration_history_size: int = 0 # iteration_history is append-only within an epoch
+	var epoch_total_winners: int = 0
+	var epoch_winner_trait_sums: Dictionary = {}
+	var epoch_custom_win_counts: Dictionary = {}
+	var passable_tile_count: int = 0
+	var spawned_community_count: int = 0
+	var discarded_community_count: int = 0
+	var last_turn_report: SimEvents.TurnReport = null
+	var recent_logs: Array[String] = []
+	var current_iter_log_count: int = 0
+
 
 static func derive_iteration_seed(base_seed: int, iteration_num: int) -> int:
 	if iteration_num <= 1:
@@ -58,6 +86,7 @@ func start_new_epoch(sim_config: SimConfig) -> void:
 	epoch_custom_entries.clear()
 	epoch_custom_win_counts.clear()
 	recent_logs.clear()
+	_turn_history.clear()
 	_start_iteration(1, true)
 	var active_custom_n: int = mini(_epoch_base_config.custom_communities.size(), spawned_community_count)
 	for ci in range(active_custom_n):
@@ -155,6 +184,7 @@ func get_epoch_custom_win_rates() -> Array:
 func end_current_iteration_all_win() -> SimEvents.TurnReport:
 	## Ends the current iteration immediately, counting every currently alive community as a winner,
 	## and starts the next iteration in the epoch.
+	_push_turn_snapshot()
 	var report := SimEvents.TurnReport.new()
 	report.turn_number = current_turn
 	var survivors: Array[CommunityData] = []
@@ -172,6 +202,7 @@ func end_current_iteration_all_win() -> SimEvents.TurnReport:
 func abandon_current_iteration() -> void:
 	## Discards the current iteration from both iteration_history and recent_logs,
 	## and starts the next iteration fresh under the current epoch settings.
+	_push_turn_snapshot()
 	var to_remove: int = mini(_current_iter_log_count, recent_logs.size())
 	if to_remove > 0:
 		recent_logs.resize(recent_logs.size() - to_remove)
@@ -187,7 +218,79 @@ func alive_community_count() -> int:
 	return count
 
 
+func can_step_back() -> bool:
+	return not _turn_history.is_empty()
+
+
+func step_back() -> bool:
+	## Restores the exact state from before the latest step_turn / End Iteration / Abandon Iteration.
+	## Returns false when no history remains. peaceful_end_turns is a live setting and is not rewound.
+	if _turn_history.is_empty():
+		return false
+	var snap: TurnSnapshot = _turn_history.pop_back()
+	var live_peaceful_end_turns: int = config.peaceful_end_turns
+
+	config = snap.config
+	config.peaceful_end_turns = live_peaceful_end_turns
+	grid = snap.grid
+	for tile in grid.tiles:
+		tile.owner_id = snap.tile_owner_ids[tile.id]
+		tile.last_event_summary = String(snap.tile_event_summaries.get(tile.id, ""))
+	communities = snap.communities
+	rng.set_state(snap.rng_state)
+
+	current_turn = snap.current_turn
+	peaceful_turns = snap.peaceful_turns
+	current_iteration = snap.current_iteration
+	iteration_history.resize(snap.iteration_history_size)
+	epoch_total_winners = snap.epoch_total_winners
+	epoch_winner_trait_sums = snap.epoch_winner_trait_sums
+	epoch_custom_win_counts = snap.epoch_custom_win_counts
+	passable_tile_count = snap.passable_tile_count
+	spawned_community_count = snap.spawned_community_count
+	discarded_community_count = snap.discarded_community_count
+
+	last_turn_report = snap.last_turn_report
+	recent_logs = snap.recent_logs
+	_current_iter_log_count = snap.current_iter_log_count
+	return true
+
+
+func _push_turn_snapshot() -> void:
+	var snap := TurnSnapshot.new()
+	snap.config = config
+	snap.grid = grid
+	snap.tile_owner_ids.resize(grid.total_hexes)
+	for tile in grid.tiles:
+		snap.tile_owner_ids[tile.id] = tile.owner_id
+		if not tile.last_event_summary.is_empty():
+			snap.tile_event_summaries[tile.id] = tile.last_event_summary
+	for comm in communities:
+		snap.communities.append(comm.duplicate_community())
+	snap.rng_state = rng.get_state()
+
+	snap.current_turn = current_turn
+	snap.peaceful_turns = peaceful_turns
+	snap.current_iteration = current_iteration
+	snap.iteration_history_size = iteration_history.size()
+	snap.epoch_total_winners = epoch_total_winners
+	snap.epoch_winner_trait_sums = epoch_winner_trait_sums.duplicate()
+	snap.epoch_custom_win_counts = epoch_custom_win_counts.duplicate()
+	snap.passable_tile_count = passable_tile_count
+	snap.spawned_community_count = spawned_community_count
+	snap.discarded_community_count = discarded_community_count
+
+	snap.last_turn_report = last_turn_report
+	snap.recent_logs = recent_logs.duplicate()
+	snap.current_iter_log_count = _current_iter_log_count
+
+	_turn_history.append(snap)
+	if _turn_history.size() > MAX_TURN_HISTORY:
+		_turn_history.pop_front()
+
+
 func step_turn() -> SimEvents.TurnReport:
+	_push_turn_snapshot()
 	current_turn += 1
 	var report := SimEvents.TurnReport.new()
 	report.turn_number = current_turn

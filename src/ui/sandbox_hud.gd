@@ -6,11 +6,12 @@ extends CanvasLayer
 ## 2. Full-height Left Panel: compact Hovered Hex readout, large & compact Communities leaderboard,
 ##    and compressed Selected Community details & 3-column live trait editor underneath.
 ## 3. Top-right collapsible New Epoch / Log / Epoch Log drawer (right-anchored inward-growing).
-## 4. Bottom-right Circular Turn Progress Bar + Pause (Space) + Next Turn + Speeds 1-4 & MAX.
+## 4. Bottom-right Circular Turn Progress Bar + Prev Turn + Pause (Space) + Next Turn + Speeds 1-4 & MAX.
 ## 5. Center calm status card shown when MAX speed hides the map until paused.
 
 signal regenerate_world_requested()
 signal turn_step_requested()
+signal turn_back_requested()
 signal batch_turns_requested(budget_usec: int)
 signal max_speed_active_changed(is_active: bool)
 signal end_iteration_all_win_requested()
@@ -69,10 +70,21 @@ func on_new_iteration_started(new_selected_community: int) -> void:
 	refresh_all()
 
 
+func on_turn_stepped_back(iteration_changed: bool) -> void:
+	if iteration_changed:
+		selected_community_id = _find_first_alive_community_id()
+		hovered_tile_id = -1
+		config_drawer.update_epoch_stats(simulation, true)
+	# Traits may have been live-edited since the restored turn, so the SpinBoxes must be re-synced.
+	_sync_trait_spins_from_selected_community()
+	refresh_all()
+
+
 func refresh_all() -> void:
 	if simulation == null:
 		return
 	turn_timer.set_displayed_turn(simulation.current_turn, simulation.current_iteration)
+	turn_timer.set_can_step_back(simulation.can_step_back())
 	_update_iteration_banner()
 	_update_max_overlay_text()
 	config_drawer.update_world_summary(simulation)
@@ -407,12 +419,13 @@ func _build_bottom_right_timer(root: Control) -> void:
 	# GROW_DIRECTION_BEGIN on both axes keeps bottom-right timer strictly inside bottom-right margin!
 	turn_timer.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	turn_timer.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	turn_timer.offset_left = -290.0
+	turn_timer.offset_left = -312.0
 	turn_timer.offset_top = -258.0
 	turn_timer.offset_right = -12.0
 	turn_timer.offset_bottom = -12.0
 	turn_timer.turn_calculation_started.connect(func() -> void: set_trait_editing_locked(true))
 	turn_timer.turn_triggered.connect(func() -> void: turn_step_requested.emit())
+	turn_timer.turn_back_triggered.connect(func() -> void: turn_back_requested.emit())
 	turn_timer.batch_turns_requested.connect(func(budget: int) -> void: batch_turns_requested.emit(budget))
 	turn_timer.turn_calculation_finished.connect(func() -> void: set_trait_editing_locked(false))
 	turn_timer.end_iteration_all_win_requested.connect(func() -> void: end_iteration_all_win_requested.emit())
