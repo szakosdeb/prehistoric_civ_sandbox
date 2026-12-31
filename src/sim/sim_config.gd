@@ -102,7 +102,7 @@ func reset_defaults() -> void:
 			"name": "Devastation",
 			"short": "Dev",
 			"label": "Devastation (min 0, uncapped)",
-			"tooltip": "Damage multiplier inflicted on a defender's homeland during conquest and raids.",
+			"tooltip": "Multiplier on Str, showing how destructive or humane a community is. Values under 1 are humane and always apply. Values above 1 only apply to tile owners defenders (shows devastation of homeland).",
 			"capped_right": false,
 			"mean": 1.2,
 			"spread": 0.35,

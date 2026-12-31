@@ -3,3 +3,4 @@ res://src/ui/circular_turn_timer.gd
 res://src/ui/config_drawer.gd
 res://src/ui/sandbox_hud.gd
 res://src/ui/ui_theme_helper.gd
+res://src/sim/sim_config.gd
