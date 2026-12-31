@@ -12,11 +12,13 @@ Uses Godot 4.8 script.
 ## Via Godot
 Clone repository and simply open the folder as a project in Godot engine and run.
 ## Download binary
-Download the latest 7z package from [release](https://github.com/szakosdeb/prehistoric_civ_sandbox/releases).
+[Windows](https://github.com/szakosdeb/prehistoric_civ_sandbox/releases/download/1.0.00/civ_sandbox.exe)
 
-The package contains a single .exe file for Windows, and a single x86_64 file for Linux. 
+[Linux](https://github.com/szakosdeb/prehistoric_civ_sandbox/releases/download/1.0.00/civ_sandbox.x86_64)
 
-You only need this executable to run the "game".
+You only need this single executable to run the "game".
 
 ## Github Pages
-Link
+[Link](https://szakosdeb.github.io/prehistoric_civ_sandbox/)
+
+Note: The web deployment does not allow multi-threading, so MAX speed will be slower.
