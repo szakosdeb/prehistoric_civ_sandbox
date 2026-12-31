@@ -1,10 +1,10 @@
 6d3b77f294a95ad2bb592a87da89201d
-::res://::1798758983
+::res://::1798760125
 export_presets.cfg::TextFile::-1::1798758983::0::1::::<><><>0<>0<><>::
 icon.svg::CompressedTexture2D::5763333723602294320::1798592840::1798614208::1::::<><><>0<>0<>5b66c09a7208d1caad108bda73f68dd4<>res://.godot/imported/icon.svg-218a8f2b3041327d8a5756f3a245f83b.ctex::
 README.md::TextFile::-1::1798758307::0::1::::<><><>0<>0<><>::
 SPECIFICATION.md::TextFile::-1::1798750449::0::1::::<><><>0<>0<><>::
-::res://docs/::1798758983
+::res://docs/::1798759581
 civ_sandbox.apple-touch-icon.png::CompressedTexture2D::4789259285552458440::1798755838::1798758674::1::::<><><>0<>0<>bc7cb61b3ce7965326af8e2dc84d6d4a<>res://.godot/imported/civ_sandbox.apple-touch-icon.png-7bc6547ee5319291c17afbf9c353eab9.ctex::
 civ_sandbox.icon.png::CompressedTexture2D::1944672922505678504::1798755838::1798758674::1::::<><><>0<>0<>4f053cc606de8eef78183df552d965b1<>res://.godot/imported/civ_sandbox.icon.png-b8779cf71d7e361b3ad3ea3eebea737e.ctex::
 civ_sandbox.png::CompressedTexture2D::5329839426663522568::1798755838::1798758674::1::::<><><>0<>0<>8337a6b8db82ecb71c8cd67499280185<>res://.godot/imported/civ_sandbox.png-83d13a4025de4a3c50eb2a568f301d2e.ctex::
@@ -20,7 +20,7 @@ community_data.gd::GDScript::4698493231657892367::1798750277::0::1::::CommunityD
 custom_community_spec.gd::GDScript::6111669215128528300::1798635727::0::1::::CustomCommunitySpec<>RefCounted<><>0<>0<><>::
 hex_grid.gd::GDScript::3116900298009394205::1798614422::0::1::::HexGrid<>RefCounted<><>0<>0<><>::
 simulation.gd::GDScript::3616239594358272839::1798758925::0::1::::Simulation<>RefCounted<><>0<>0<><>::
-sim_config.gd::GDScript::7567253600988597586::1798759568::0::1::::SimConfig<>RefCounted<><>0<>0<><>::
+sim_config.gd::GDScript::7567253600988597586::1798760104::0::1::::SimConfig<>RefCounted<><>0<>0<><>::
 sim_events.gd::GDScript::7074411690372657335::1798752290::0::1::::SimEvents<>RefCounted<><>0<>0<><>::
 sim_noise.gd::GDScript::1706054479971221074::1798592500::0::1::::SimNoise<>RefCounted<><>0<>0<><>::
 sim_rng.gd::GDScript::5018414593208441733::1798629837::0::1::::SimRng<>RefCounted<><>0<>0<><>::
