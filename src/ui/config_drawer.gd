@@ -796,9 +796,33 @@ func _build_map_details_section(parent: VBoxContainer) -> void:
 	_add_param_row(_map_section_body, "Initial Wealth", "initial_wealth", 0.5, 500.0, 0.5)
 	_add_param_row(_map_section_body, "Water Ratio", "water_ratio", 0.0, 0.80, 0.02)
 	_add_param_row(_map_section_body, "Mountain Ratio", "mountain_ratio", 0.0, 0.80, 0.02)
-	_add_param_row(_map_section_body, "Econ Gain Sensitivity (k_econ)", "k_econ", 0.0, 3.0, 0.05)
-	_add_param_row(_map_section_body, "Neg-Raid Aggr Threshold", "spite_raid_threshold", 0.1, 0.95, 0.05)
-	_add_param_row(_map_section_body, "Max Neg-Raid Loss Ratio", "max_spite_loss_ratio", 0.05, 1.0, 0.05)
+	_add_param_row(
+		_map_section_body,
+		"Econ Gain Sensitivity (k_econ)",
+		"k_econ",
+		0.0,
+		3.0,
+		0.05,
+		"Higher = more profit-driven when choosing between raiding and conquering (more likely to pick whichever pays more). At 0, only Raid Bias matters."
+	)
+	_add_param_row(
+		_map_section_body,
+		"Neg-Raid Aggr Threshold",
+		"spite_raid_threshold",
+		0.1,
+		0.95,
+		0.05,
+		"Minimum Aggressiveness required before a community may launch raids with negative expected profit."
+	)
+	_add_param_row(
+		_map_section_body,
+		"Max Neg-Raid Loss Ratio",
+		"max_spite_loss_ratio",
+		0.05,
+		1.0,
+		0.05,
+		"Max raid loss (fraction of wealth) tolerated at Aggressiveness 1.0; lower Aggressiveness scales this tolerance down."
+	)
 
 	_world_summary_lbl = Label.new()
 	_world_summary_lbl.add_theme_font_size_override("font_size", 11)
@@ -1204,7 +1228,7 @@ func _add_int_param_row(parent: VBoxContainer, title: String, prop_name: String,
 	_spin_refs[prop_name] = sb
 
 
-func _add_param_row(parent: VBoxContainer, title: String, prop_name: String, min_v: float, max_v: float, step_v: float) -> void:
+func _add_param_row(parent: VBoxContainer, title: String, prop_name: String, min_v: float, max_v: float, step_v: float, tip_text: String = "") -> void:
 	var row := HBoxContainer.new()
 	parent.add_child(row)
 
@@ -1213,12 +1237,17 @@ func _add_param_row(parent: VBoxContainer, title: String, prop_name: String, min
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.add_theme_font_size_override("font_size", 12)
 	lbl.add_theme_color_override("font_color", UiThemeHelper.TEXT_MUTED)
+	if not tip_text.is_empty():
+		lbl.tooltip_text = tip_text
+		lbl.mouse_filter = Control.MOUSE_FILTER_STOP
 	row.add_child(lbl)
 
 	var sb := SafeSpinBox.new()
 	sb.min_value = min_v
 	sb.max_value = max_v
 	sb.step = step_v
+	if not tip_text.is_empty():
+		sb.tooltip_text = tip_text
 	sb.custom_minimum_size = Vector2(88.0, 24.0)
 	sb.get_line_edit().add_theme_constant_override("minimum_character_width", 4)
 	sb.value_changed.connect(func(v: float) -> void:
