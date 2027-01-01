@@ -1,8 +1,8 @@
 6d3b77f294a95ad2bb592a87da89201d
-::res://::1798760888
+::res://::1798762845
 export_presets.cfg::TextFile::-1::1798760905::0::1::::<><><>0<>0<><>::
 icon.svg::CompressedTexture2D::5763333723602294320::1798592840::1798614208::1::::<><><>0<>0<>5b66c09a7208d1caad108bda73f68dd4<>res://.godot/imported/icon.svg-218a8f2b3041327d8a5756f3a245f83b.ctex::
-README.md::TextFile::-1::1798758307::0::1::::<><><>0<>0<><>::
+README.md::TextFile::-1::1798761441::0::1::::<><><>0<>0<><>::
 SPECIFICATION.md::TextFile::-1::1798750449::0::1::::<><><>0<>0<><>::
 ::res://scenes/::1798592840
 main.tscn::PackedScene::-1::1798592840::0::1::::<><><>0<>0<><>::res://src/main.gd
@@ -21,7 +21,7 @@ tile_data.gd::GDScript::5857436780549747978::1798614422::0::1::::HexTileData<>Re
 world_generator.gd::GDScript::567448327671886799::1798750284::0::1::::WorldGenerator<>RefCounted<><>0<>0<><>::
 ::res://src/ui/::1798629091
 circular_turn_timer.gd::GDScript::4484396969414945524::1798758925::0::1::::CircularTurnTimer<>PanelContainer<><>0<>0<><>::
-config_drawer.gd::GDScript::9218644326584517718::1798758925::0::1::::ConfigDrawer<>PanelContainer<><>0<>0<><>::
+config_drawer.gd::GDScript::9218644326584517718::1798762747::0::1::::ConfigDrawer<>PanelContainer<><>0<>0<><>::
 safe_spin_box.gd::GDScript::1182294797112063277::1798628724::0::1::::SafeSpinBox<>SpinBox<><>0<>0<><>::
 sandbox_hud.gd::GDScript::8630781934147530368::1798758925::0::1::::SandboxHud<>CanvasLayer<><>0<>0<><>::
 ui_theme_helper.gd::GDScript::5513200499517233507::1798758925::0::1::::UiThemeHelper<>RefCounted<><>0<>0<><>::
